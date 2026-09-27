@@ -1,0 +1,341 @@
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from clu.models.openai import OpenAIModel
+
+
+class FakeResponses:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.response
+
+
+class FakeClient:
+    def __init__(self, response):
+        self.responses = FakeResponses(response)
+
+
+class OpenAIModelTest(unittest.TestCase):
+    def test_call_uses_python_sdk_responses_create(self):
+        client = FakeClient(
+            {
+                "output_text": "hello",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        )
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(
+            client.responses.calls,
+            [
+                {
+                    "model": "test-model",
+                    "input": [{"role": "user", "content": "hi"}],
+                    "reasoning": {"effort": "low"},
+                }
+            ],
+        )
+        self.assertEqual(result["role"], "assistant")
+        self.assertEqual(result["content"], "hello")
+        self.assertIn("cost_usd", result["extra"])
+        self.assertNotIn("cost", result["extra"])
+
+    def test_call_requests_low_reasoning_effort_by_default(self):
+        client = FakeClient({"output_text": "hello"})
+        model = OpenAIModel(model="test-model", client=client)
+
+        model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(client.responses.calls[0]["reasoning"], {"effort": "low"})
+
+    def test_call_preserves_explicit_reasoning_argument(self):
+        client = FakeClient({"output_text": "hello"})
+        model = OpenAIModel(model="test-model", client=client)
+
+        model.call(
+            [{"role": "user", "content": "hi"}],
+            reasoning={"effort": "medium"},
+        )
+
+        self.assertEqual(client.responses.calls[0]["reasoning"], {"effort": "medium"})
+
+    def test_call_passes_native_tool_schemas_to_responses_api(self):
+        client = FakeClient({"output_text": "hello"})
+        model = OpenAIModel(model="test-model", client=client)
+        tools = [
+            {
+                "type": "function",
+                "name": "bash",
+                "description": "Run a shell command.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"command": {"type": "string"}},
+                    "required": ["command"],
+                    "additionalProperties": False,
+                },
+            }
+        ]
+
+        model.call([{"role": "user", "content": "hi"}], tools=tools)
+
+        self.assertEqual(client.responses.calls[0]["tools"], tools)
+
+    def test_call_parses_native_function_call_output(self):
+        client = FakeClient(
+            {
+                "output": [
+                    {
+                        "type": "function_call",
+                        "name": "bash",
+                        "arguments": json.dumps({"command": "pwd"}),
+                        "call_id": "call_123",
+                    }
+                ],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        )
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(
+            result["tool_calls"],
+            [{"name": "bash", "args": {"command": "pwd"}, "call_id": "call_123"}],
+        )
+
+    def test_call_formats_native_function_call_outputs_for_api_input(self):
+        client = FakeClient({"output_text": "done"})
+        model = OpenAIModel(model="test-model", client=client)
+
+        model.call(
+            [
+                {"role": "user", "content": "task"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "name": "bash",
+                            "args": {"command": "pwd"},
+                            "call_id": "call_123",
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "name": "bash",
+                    "call_id": "call_123",
+                    "content": {"stdout": "/tmp\n", "exit_code": 0},
+                },
+            ]
+        )
+
+        api_input = client.responses.calls[0]["input"]
+        self.assertEqual(
+            api_input[1],
+            {
+                "type": "function_call",
+                "name": "bash",
+                "arguments": json.dumps({"command": "pwd"}),
+                "call_id": "call_123",
+            },
+        )
+        self.assertEqual(api_input[2]["type"], "function_call_output")
+        self.assertEqual(api_input[2]["call_id"], "call_123")
+        self.assertIn('"stdout"', api_input[2]["output"])
+
+    def test_call_serializes_internal_tool_messages_for_api_input(self):
+        client = FakeClient({"output_text": "done"})
+        model = OpenAIModel(model="test-model", client=client)
+
+        model.call(
+            [
+                {"role": "user", "content": "task"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"name": "bash", "args": {"command": "pwd"}}
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "name": "bash",
+                    "content": {"stdout": "/tmp\n", "exit_code": 0},
+                },
+            ]
+        )
+
+        api_input = client.responses.calls[0]["input"]
+        self.assertEqual(api_input[0], {"role": "user", "content": "task"})
+        self.assertEqual(api_input[1]["role"], "assistant")
+        self.assertIn('"tool_calls"', api_input[1]["content"])
+        self.assertEqual(api_input[2]["role"], "user")
+        self.assertIn("Tool result from bash", api_input[2]["content"])
+
+    def test_call_parses_json_tool_call_output(self):
+        client = FakeClient(
+            {
+                "output_text": json.dumps(
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"name": "bash", "args": {"command": "pwd"}}
+                        ],
+                    }
+                )
+            }
+        )
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(result["tool_calls"][0]["name"], "bash")
+
+    def test_call_parses_leading_json_tool_call_with_trailing_transcript(self):
+        client = FakeClient(
+            {
+                "output_text": (
+                    json.dumps(
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {"name": "bash", "args": {"command": "pwd"}}
+                            ],
+                        }
+                    )
+                    + json.dumps({"role": "assistant", "content": "extra"})
+                )
+            }
+        )
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(result["tool_calls"][0]["name"], "bash")
+        self.assertEqual(result["tool_calls"][0]["args"]["command"], "pwd")
+
+    def test_call_unwraps_tool_call_json_nested_in_content(self):
+        client = FakeClient(
+            {
+                "output_text": json.dumps(
+                    {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "role": "assistant",
+                                "content": "",
+                                "evidence": "Need to inspect the checkout root.",
+                                "tool_calls": [
+                                    {"name": "bash", "args": {"command": "pwd"}}
+                                ],
+                            }
+                        ),
+                    }
+                )
+            }
+        )
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(result["tool_calls"][0]["name"], "bash")
+        self.assertEqual(result["evidence"], "Need to inspect the checkout root.")
+
+    def test_call_finds_tool_call_json_later_in_nested_transcript(self):
+        client = FakeClient(
+            {
+                "output_text": json.dumps(
+                    {
+                        "role": "assistant",
+                        "content": (
+                            json.dumps(
+                                {
+                                    "role": "assistant",
+                                    "content": "checking context",
+                                    "evidence": "Need a plan before acting.",
+                                }
+                            )
+                            + json.dumps(
+                                {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "evidence": "Need to inspect files.",
+                                    "tool_calls": [
+                                        {"name": "bash", "args": {"command": "ls"}}
+                                    ],
+                                }
+                            )
+                        ),
+                    }
+                )
+            }
+        )
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(result["tool_calls"][0]["args"]["command"], "ls")
+        self.assertEqual(result["evidence"], "Need to inspect files.")
+
+    def test_call_accepts_sdk_response_objects(self):
+        class Usage:
+            input_tokens = 10
+            output_tokens = 5
+
+        class Response:
+            output_text = "hello"
+            usage = Usage()
+
+        model = OpenAIModel(model="test-model", client=FakeClient(Response()))
+
+        result = model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(result["content"], "hello")
+        self.assertEqual(result["extra"]["usage"]["input_tokens"], 10)
+
+    def test_missing_sdk_has_clear_error(self):
+        with self.assertRaisesRegex(RuntimeError, "pip install openai"):
+            OpenAIModel(
+                model="test-model",
+                api_key="test-key",
+                client=None,
+                openai_client_factory=lambda **kwargs: (_ for _ in ()).throw(
+                    ImportError("missing")
+                ),
+            )
+
+    def test_reads_api_key_from_named_environment_variable(self):
+        captured = {}
+
+        def fake_factory(**kwargs):
+            captured.update(kwargs)
+            return FakeClient({"output_text": "hello"})
+
+        with patch.dict(os.environ, {"CLU_OPENAI_API_KEY": "env-key"}, clear=True):
+            OpenAIModel(
+                model="test-model",
+                env_var="CLU_OPENAI_API_KEY",
+                openai_client_factory=fake_factory,
+            )
+
+        self.assertEqual(captured["api_key"], "env-key")
+
+    def test_missing_api_key_names_expected_environment_variable(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "CLU_OPENAI_API_KEY"):
+                OpenAIModel(model="test-model", env_var="CLU_OPENAI_API_KEY")
+
+
+if __name__ == "__main__":
+    unittest.main()
