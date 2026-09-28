@@ -1,0 +1,20 @@
+services:
+  clu:
+    build:
+      context: .
+    working_dir: /app
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /app/src
+    volumes:
+      - .:/app
+    command:
+      - python
+      - -m
+      - clu.run
+      - Say hello and stop.
+      - --model-provider
+      - demo
+      - --max-loops
+      - "1"

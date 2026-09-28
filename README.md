@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/clu-logo.svg" alt="CLU logo" width="720">
+</p>
+
 # Clu
 
 Clu is a small local software engineering agent. It sends a task to an
@@ -74,6 +78,105 @@ PYTHONPATH=src python3 -m clu.adapters.swebench_cli \
   --model-provider demo \
   --max-loops 1
 ```
+
+## Docker
+
+The Docker setup packages the local Clu runner and SWE-bench single-instance
+adapter. It is useful for reproducing the agent loop in a clean Python
+environment while keeping generated checkouts and prediction files on your host
+machine.
+
+Build the image:
+
+```bash
+docker compose build
+```
+
+Run the no-API demo:
+
+```bash
+docker compose run --rm clu
+```
+
+Run a local task with OpenAI:
+
+```bash
+docker compose run --rm clu python -m clu.run \
+  "Inspect the current directory and summarize what this project does." \
+  --model-provider openai \
+  --model gpt-5.6-luna \
+  --cwd /app \
+  --max-loops 10 \
+  --max-cost 1.0
+```
+
+Run the Astropy SWE-bench instance:
+
+```bash
+docker compose run --rm clu python -m clu.adapters.swebench_cli \
+  --instance-json evals/datasets/astropy__astropy-12907.json \
+  --checkout-root evals/checkouts \
+  --predictions-path evals/runs/astropy-smoke.predictions.jsonl \
+  --model-provider openai \
+  --model gpt-5.6-luna \
+  --max-loops 50 \
+  --max-cost 1.0
+```
+
+The compose service reads `.env`, mounts the repository at `/app`, and sets
+`PYTHONPATH=/app/src`. The `.dockerignore` file excludes local secrets,
+virtualenvs, generated SWE-bench checkouts, and run outputs from image builds.
+
+### Run SWE-bench Verified Instances
+
+Clu's current SWE-bench adapter runs one instance JSON at a time. To evaluate
+Verified tasks, put instance JSON files under `evals/datasets/verified/` and run
+the same CLI for each file.
+
+One Verified instance:
+
+```bash
+docker compose run --rm clu python -m clu.adapters.swebench_cli \
+  --instance-json evals/datasets/verified/<instance-id>.json \
+  --checkout-root evals/checkouts \
+  --predictions-path evals/runs/verified.predictions.jsonl \
+  --model-provider openai \
+  --model gpt-5.6-luna \
+  --max-loops 50 \
+  --max-cost 1.0
+```
+
+All local Verified JSON files:
+
+```bash
+mkdir -p evals/runs
+rm -f evals/runs/verified.predictions.jsonl
+
+for instance_json in evals/datasets/verified/*.json; do
+  docker compose run --rm clu python -m clu.adapters.swebench_cli \
+    --instance-json "$instance_json" \
+    --checkout-root evals/checkouts \
+    --predictions-path evals/runs/verified.predictions.jsonl \
+    --model-provider openai \
+    --model gpt-5.6-luna \
+    --max-loops 50 \
+    --max-cost 1.0
+done
+```
+
+The output file is a SWE-bench prediction JSONL. Official resolved/unresolved
+scoring still needs the official SWE-bench harness, called out below.
+
+## CI/CD
+
+GitHub Actions runs two default checks on pushes and pull requests:
+
+- Unit tests on Python 3.12.
+- Docker image build.
+
+There is also a manual `workflow_dispatch` smoke test for the no-API Astropy
+SWE-bench demo. It does not call OpenAI and is disabled by default so CI does
+not spend API budget unexpectedly.
 
 ## What Happens During a Run
 
@@ -239,8 +342,9 @@ Useful outputs:
 ## TODO: Official SWE-bench Docker Evaluation
 
 The local SWE-bench CLI is for generating patches and prediction JSONL. It runs
-the agent directly in a local checkout, so local Python dependencies can affect
-which tests can be run during the solve loop.
+the agent directly in a checkout, so the Docker setup above improves
+reproducibility of the solve loop but still is not the official benchmark
+scoring harness.
 
 Add a separate Docker-backed evaluation path later:
 

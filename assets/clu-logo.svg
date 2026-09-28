@@ -1,0 +1,64 @@
+<svg width="960" height="300" viewBox="0 0 960 300" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+  <title id="title">CLU logo</title>
+  <desc id="desc">A Tron-inspired CLU wordmark with cyan and electric blue circuit lines on a dark grid.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="960" y2="300" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#030712"/>
+      <stop offset="0.45" stop-color="#071827"/>
+      <stop offset="1" stop-color="#020617"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="128" y1="60" x2="820" y2="240" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67E8F9"/>
+      <stop offset="0.45" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="magenta" x1="210" y1="246" x2="796" y2="54" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0ABFC"/>
+      <stop offset="0.55" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" stroke="#164E63" stroke-width="1" opacity="0.28"/>
+      <path d="M0 24H48M24 0V48" stroke="#155E75" stroke-width="1" opacity="0.16"/>
+    </pattern>
+    <filter id="glow" x="-40%" y="-80%" width="180%" height="260%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.10 0 0 0 0 0.85 0 0 0 0 1 0 0 0 0.95 0" result="cyanBlur"/>
+      <feMerge>
+        <feMergeNode in="cyanBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="softGlow" x="-20%" y="-60%" width="140%" height="220%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="13" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="960" height="300" rx="28" fill="url(#bg)"/>
+  <rect x="22" y="22" width="916" height="256" rx="20" fill="url(#grid)" opacity="0.72"/>
+  <path d="M44 238H166L202 202H318L354 238H512L556 194H690L724 160H916" stroke="#0E7490" stroke-width="2" opacity="0.52"/>
+  <path d="M42 72H190L226 108H358L388 78H518L558 118H782L820 80H918" stroke="#38BDF8" stroke-width="2" opacity="0.42"/>
+  <path d="M70 150H246M714 150H890" stroke="#67E8F9" stroke-width="3" stroke-linecap="round" opacity="0.7" filter="url(#softGlow)"/>
+  <path d="M94 246L190 150L94 54H866L770 150L866 246H94Z" stroke="url(#magenta)" stroke-width="3" opacity="0.72"/>
+  <path d="M130 222L202 150L130 78H830L758 150L830 222H130Z" stroke="url(#cyan)" stroke-width="5" filter="url(#glow)"/>
+
+  <g filter="url(#glow)">
+    <path d="M264 91H414V126H309V174H414V209H264L228 173V127L264 91Z" fill="#061826" stroke="url(#cyan)" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M450 91H498V174H612V209H450V91Z" fill="#061826" stroke="url(#cyan)" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M640 91H688V174H792V91H840V173L804 209H676L640 173V91Z" fill="#061826" stroke="url(#cyan)" stroke-width="8" stroke-linejoin="round"/>
+  </g>
+
+  <path d="M264 91H414V126H309V174H414V209H264L228 173V127L264 91Z" fill="#A5F3FC"/>
+  <path d="M450 91H498V174H612V209H450V91Z" fill="#A5F3FC"/>
+  <path d="M640 91H688V174H792V91H840V173L804 209H676L640 173V91Z" fill="#A5F3FC"/>
+  <path d="M278 106H399M465 106V194H598M655 106V167L683 194H796L825 166V106" stroke="#ECFEFF" stroke-width="7" stroke-linecap="square" opacity="0.95"/>
+
+  <circle cx="202" cy="150" r="7" fill="#F0ABFC" filter="url(#glow)"/>
+  <circle cx="758" cy="150" r="7" fill="#F0ABFC" filter="url(#glow)"/>
+  <circle cx="130" cy="78" r="4" fill="#67E8F9"/>
+  <circle cx="830" cy="222" r="4" fill="#67E8F9"/>
+</svg>
