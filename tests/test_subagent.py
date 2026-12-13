@@ -1,0 +1,67 @@
+import unittest
+from unittest.mock import Mock
+
+from clu.agents.base_agent import BaseAgent
+from clu.agents.subagent import SubagentTool
+from clu.tools.bash import BashTool
+
+
+class SubagentToolTests(unittest.TestCase):
+    def test_child_receives_task_and_returns_accounted_bounded_result(self):
+        child = Mock()
+        child.run.return_value = {"role": "assistant", "content": "found src/a.py:10"}
+        child.cost_usd = 0.02
+        child.loop_count = 2
+        factory = Mock(return_value=child)
+        tool = SubagentTool(factory, max_children=1)
+
+        result = tool.call({"task": "find the parser"})
+
+        factory.assert_called_once_with()
+        child.run.assert_called_once_with("find the parser")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["cost_usd"], 0.02)
+        self.assertIn("src/a.py", result["result"]["content"])
+        self.assertEqual(tool.call({"task": "another"})["status"], "limit_reached")
+
+    def test_parent_accounts_for_child_cost(self):
+        model = Mock()
+        model.call.return_value = {"role": "assistant", "content": "ok", "extra": {"cost_usd": 0.1}}
+        tool = Mock()
+        tool.name = "subagent"
+        tool.schema = {"type": "function", "name": "subagent"}
+        tool.call.return_value = {"status": "completed", "cost_usd": 0.2}
+        agent = BaseAgent(model=model, tools=[tool])
+        agent.execute_tool_calls({"tool_calls": [{"name": "subagent", "args": {}}]})
+        self.assertEqual(agent.cost_usd, 0.2)
+
+    def test_invalid_and_oversized_task_rejected(self):
+        tool = SubagentTool(Mock(), max_task_chars=4)
+        self.assertEqual(tool.call({"task": " "})["status"], "error")
+        self.assertEqual(tool.call({"task": "12345"})["status"], "error")
+
+    def test_child_exception_is_reported(self):
+        child = Mock()
+        child.run.side_effect = RuntimeError("failed")
+        result = SubagentTool(lambda: child).call({"task": "research"})
+        self.assertEqual(result["status"], "error")
+        self.assertIn("RuntimeError", result["error"])
+
+
+class ReadOnlyBashTests(unittest.TestCase):
+    def test_blocks_common_mutating_shell_commands(self):
+        tool = BashTool(read_only=True)
+        for command in ("touch marker", "echo hi > marker", "git reset --hard"):
+            with self.subTest(command=command):
+                result = tool.call({"command": command})
+                self.assertEqual(result["exit_code"], 1)
+                self.assertIn("Read-only", result["stderr"])
+
+    def test_allows_read_only_inspection(self):
+        result = BashTool(read_only=True).call({"command": "printf hi"})
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["stdout"], "hi")
+
+
+if __name__ == "__main__":
+    unittest.main()
