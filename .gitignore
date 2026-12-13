@@ -7,6 +7,11 @@ __pycache__/
 .DS_Store
 
 evals/runs/
+evals/swe-sweep/
+evals/checkouts/
+
+# Upstream Terminal-Bench tasks include author emails. The pin lives in registry.json.
+evals/terminal-bench/terminal-bench-core/
 
 schedules/runs/
 schedules/locks/
@@ -17,3 +22,6 @@ evals/golden/**/workspace/
 
 # Local conversation transcripts may contain prompts, tool output, or secrets.
 .clu/sessions/
+
+# Generated local contract graph artifacts
+.clu/contract-graph.json

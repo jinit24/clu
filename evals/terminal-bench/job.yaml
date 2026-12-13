@@ -1,0 +1,13 @@
+# Terminal-Bench Core beta, through Harbor.
+job_name: clu-terminal-bench
+jobs_dir: evals/runs/terminal-bench
+n_concurrent_trials: 1
+agents:
+  - import_path: clu.evals.terminal_bench_agent:CluTerminalBenchAgent
+    model_name: gpt-6-luna
+datasets:
+  - name: terminal-bench-core
+    version: 0.1.1
+    registry_url: https://raw.githubusercontent.com/harbor-framework/terminal-bench-1/main/registry.json
+environment:
+  type: docker

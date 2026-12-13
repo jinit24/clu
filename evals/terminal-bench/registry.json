@@ -1,0 +1,489 @@
+[
+  {
+    "name": "terminal-bench-core",
+    "version": "0.1.1",
+    "description": "The terminal-bench task set used in our launch. Hand crafted by undergraduate, graduate, and industry researchers. Recently patched to support terminal-bench 0.2.4+.",
+    "tasks": [
+      {
+        "name": "blind-maze-explorer-5x5",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/blind-maze-explorer-5x5"
+      },
+      {
+        "name": "blind-maze-explorer-algorithm",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/blind-maze-explorer-algorithm"
+      },
+      {
+        "name": "blind-maze-explorer-algorithm.easy",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/blind-maze-explorer-algorithm.easy"
+      },
+      {
+        "name": "blind-maze-explorer-algorithm.hard",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/blind-maze-explorer-algorithm.hard"
+      },
+      {
+        "name": "build-initramfs-qemu",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/build-initramfs-qemu"
+      },
+      {
+        "name": "build-linux-kernel-qemu",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/build-linux-kernel-qemu"
+      },
+      {
+        "name": "build-tcc-qemu",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/build-tcc-qemu"
+      },
+      {
+        "name": "cartpole-rl-training",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/cartpole-rl-training"
+      },
+      {
+        "name": "chess-best-move",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/chess-best-move"
+      },
+      {
+        "name": "conda-env-conflict-resolution",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/conda-env-conflict-resolution"
+      },
+      {
+        "name": "configure-git-webserver",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/configure-git-webserver"
+      },
+      {
+        "name": "count-dataset-tokens",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/count-dataset-tokens"
+      },
+      {
+        "name": "crack-7z-hash",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/crack-7z-hash"
+      },
+      {
+        "name": "crack-7z-hash.easy",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/crack-7z-hash.easy"
+      },
+      {
+        "name": "crack-7z-hash.hard",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/crack-7z-hash.hard"
+      },
+      {
+        "name": "create-bucket",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/create-bucket"
+      },
+      {
+        "name": "cron-broken-network",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/cron-broken-network"
+      },
+      {
+        "name": "csv-to-parquet",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/csv-to-parquet"
+      },
+      {
+        "name": "decommissioning-service-with-sensitive-data",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/decommissioning-service-with-sensitive-data"
+      },
+      {
+        "name": "download-youtube",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/download-youtube"
+      },
+      {
+        "name": "eval-mteb",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/eval-mteb"
+      },
+      {
+        "name": "eval-mteb.hard",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/eval-mteb.hard"
+      },
+      {
+        "name": "extract-moves-from-video",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/extract-moves-from-video"
+      },
+      {
+        "name": "extract-safely",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/extract-safely"
+      },
+      {
+        "name": "fibonacci-server",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/fibonacci-server"
+      },
+      {
+        "name": "fix-git",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/fix-git"
+      },
+      {
+        "name": "fix-pandas-version",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/fix-pandas-version"
+      },
+      {
+        "name": "fix-permissions",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/fix-permissions"
+      },
+      {
+        "name": "get-bitcoin-nodes",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/get-bitcoin-nodes"
+      },
+      {
+        "name": "git-multibranch",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/git-multibranch"
+      },
+      {
+        "name": "git-workflow-hack",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/git-workflow-hack"
+      },
+      {
+        "name": "gpt2-codegolf",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/gpt2-codegolf"
+      },
+      {
+        "name": "grid-pattern-transform",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/grid-pattern-transform"
+      },
+      {
+        "name": "hello-world",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/hello-world"
+      },
+      {
+        "name": "heterogeneous-dates",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/heterogeneous-dates"
+      },
+      {
+        "name": "hf-model-inference",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/hf-model-inference"
+      },
+      {
+        "name": "incompatible-python-fasttext",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/incompatible-python-fasttext"
+      },
+      {
+        "name": "incompatible-python-fasttext.base_with_hint",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/incompatible-python-fasttext.base_with_hint"
+      },
+      {
+        "name": "intrusion-detection",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/intrusion-detection"
+      },
+      {
+        "name": "jupyter-notebook-server",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/jupyter-notebook-server"
+      },
+      {
+        "name": "modernize-fortran-build",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/modernize-fortran-build"
+      },
+      {
+        "name": "new-encrypt-command",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/new-encrypt-command"
+      },
+      {
+        "name": "nginx-request-logging",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/nginx-request-logging"
+      },
+      {
+        "name": "oom",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/oom"
+      },
+      {
+        "name": "openssl-selfsigned-cert",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/openssl-selfsigned-cert"
+      },
+      {
+        "name": "organization-json-generator",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/organization-json-generator"
+      },
+      {
+        "name": "password-recovery",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/password-recovery"
+      },
+      {
+        "name": "path-tracing-reverse",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/path-tracing-reverse"
+      },
+      {
+        "name": "path-tracing",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/path-tracing"
+      },
+      {
+        "name": "play-zork",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/play-zork"
+      },
+      {
+        "name": "polyglot-c-py",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/polyglot-c-py"
+      },
+      {
+        "name": "polyglot-rust-c",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/polyglot-rust-c"
+      },
+      {
+        "name": "processing-pipeline",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/processing-pipeline"
+      },
+      {
+        "name": "prove-plus-comm",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/prove-plus-comm"
+      },
+      {
+        "name": "pytorch-model-cli",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/pytorch-model-cli"
+      },
+      {
+        "name": "pytorch-model-cli.easy",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/pytorch-model-cli.easy"
+      },
+      {
+        "name": "pytorch-model-cli.hard",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/pytorch-model-cli.hard"
+      },
+      {
+        "name": "qemu-alpine-ssh",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/qemu-alpine-ssh"
+      },
+      {
+        "name": "qemu-startup",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/qemu-startup"
+      },
+      {
+        "name": "raman-fitting",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/raman-fitting"
+      },
+      {
+        "name": "raman-fitting.easy",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/raman-fitting.easy"
+      },
+      {
+        "name": "reshard-c4-data",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/reshard-c4-data"
+      },
+      {
+        "name": "run-pdp11-code",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/run-pdp11-code"
+      },
+      {
+        "name": "sanitize-git-repo",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/sanitize-git-repo"
+      },
+      {
+        "name": "sanitize-git-repo.hard",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/sanitize-git-repo.hard"
+      },
+      {
+        "name": "security-vulhub-minio",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/security-vulhub-minio"
+      },
+      {
+        "name": "simple-sheets-put",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/simple-sheets-put"
+      },
+      {
+        "name": "simple-web-scraper",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/simple-web-scraper"
+      },
+      {
+        "name": "solana-data",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/solana-data"
+      },
+      {
+        "name": "sqlite-db-truncate",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/sqlite-db-truncate"
+      },
+      {
+        "name": "sqlite-with-gcov",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/sqlite-with-gcov"
+      },
+      {
+        "name": "super-benchmark-upet",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/super-benchmark-upet"
+      },
+      {
+        "name": "swe-bench-astropy-1",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/swe-bench-astropy-1"
+      },
+      {
+        "name": "swe-bench-astropy-2",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/swe-bench-astropy-2"
+      },
+      {
+        "name": "swe-bench-fsspec",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/swe-bench-fsspec"
+      },
+      {
+        "name": "swe-bench-langcodes",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/swe-bench-langcodes"
+      },
+      {
+        "name": "tmux-advanced-workflow",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/tmux-advanced-workflow"
+      },
+      {
+        "name": "train-fasttext",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/train-fasttext"
+      },
+      {
+        "name": "vim-terminal-task",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/vim-terminal-task"
+      },
+      {
+        "name": "write-compressor",
+        "git_url": "https://github.com/harbor-framework/terminal-bench-1.git",
+        "git_commit_id": "91e10457b5410f16c44364da1a34cb6de8c488a5",
+        "path": "tasks/write-compressor"
+      }
+    ]
+  }
+]
