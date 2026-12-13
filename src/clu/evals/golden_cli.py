@@ -13,8 +13,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model-provider", choices=["openai", "demo"], default="openai")
     parser.add_argument("--model", default="gpt-6-luna")
     parser.add_argument("--api-key-env-var", default="OPENAI_API_KEY")
-    parser.add_argument("--max-loops", type=int, default=5)
-    parser.add_argument("--max-cost", type=float, default=1.0)
+    parser.add_argument("--max-loops", type=int, default=30)
+    parser.add_argument("--max-cost", type=float, default=0.75)
     return parser
 
 

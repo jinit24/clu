@@ -22,17 +22,18 @@ def list_tasks(suite_dir: str | Path) -> list[Path]:
     return tasks
 
 
-def reset_workspace(task_dir: str | Path) -> Path:
+def reset_workspace(task_dir: str | Path, workspace: str | Path | None = None) -> Path:
+    """Copy fixture into a workspace directory (default: task_dir/workspace)."""
     task_path = Path(task_dir)
     fixture = task_path / "fixture"
-    workspace = task_path / "workspace"
-    if workspace.exists():
-        shutil.rmtree(workspace)
+    workspace_path = Path(workspace) if workspace is not None else task_path / "workspace"
+    if workspace_path.exists():
+        shutil.rmtree(workspace_path)
     if fixture.exists():
-        shutil.copytree(fixture, workspace)
+        shutil.copytree(fixture, workspace_path)
     else:
-        workspace.mkdir(parents=True)
-    return workspace
+        workspace_path.mkdir(parents=True)
+    return workspace_path
 
 
 def _verify_env(workspace: Path) -> dict[str, str]:
@@ -46,13 +47,28 @@ def _verify_env(workspace: Path) -> dict[str, str]:
 def run_verify(task_dir: str | Path, workspace: str | Path) -> dict:
     verify = (Path(task_dir) / "verify.sh").resolve()
     workspace_path = Path(workspace).resolve()
-    result = subprocess.run(
-        ["bash", str(verify)],
-        cwd=workspace_path,
-        env=_verify_env(workspace_path),
-        text=True,
-        capture_output=True,
-    )
+    if not workspace_path.is_dir():
+        return {
+            "passed": False,
+            "exit_code": 127,
+            "stdout": "",
+            "stderr": f"workspace missing: {workspace_path}",
+        }
+    try:
+        result = subprocess.run(
+            ["bash", str(verify)],
+            cwd=workspace_path,
+            env=_verify_env(workspace_path),
+            text=True,
+            capture_output=True,
+        )
+    except OSError as exc:
+        return {
+            "passed": False,
+            "exit_code": 127,
+            "stdout": "",
+            "stderr": f"could not start verifier: {exc}",
+        }
     return {
         "passed": result.returncode == 0,
         "exit_code": result.returncode,
@@ -79,6 +95,26 @@ def run_golden_task(task_dir: str | Path, agent: Agent) -> dict:
     }
 
 
+def _write_summary(run_path: Path, suite_dir: str | Path, results: list[dict]) -> dict:
+    summary = {
+        "suite": str(suite_dir),
+        "passed": sum(1 for row in results if row["passed"]),
+        "total": len(results),
+        "results": [
+            {
+                "task": row["task"],
+                "passed": row["passed"],
+                "cost_usd": row["cost_usd"],
+                "loops": row["loops"],
+            }
+            for row in results
+        ],
+    }
+    (run_path / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (run_path / "full.json").write_text(json.dumps(results, indent=2, default=str) + "\n")
+    return summary
+
+
 def run_golden_suite(
     suite_dir: str | Path,
     run_dir: str | Path,
@@ -91,10 +127,12 @@ def run_golden_suite(
 ) -> dict:
     run_path = Path(run_dir)
     run_path.mkdir(parents=True, exist_ok=True)
-    summary_path = run_path / "summary.json"
+    workspaces_root = run_path / "workspaces"
+    workspaces_root.mkdir(parents=True, exist_ok=True)
     results = []
     for task_dir in list_tasks(suite_dir):
-        workspace = reset_workspace(task_dir)
+        # Keep eval workspaces under run_dir so suite rebuilds cannot wipe them mid-run.
+        workspace = reset_workspace(task_dir, workspaces_root / task_dir.name)
         agent = build_agent(
             model_provider=model_provider,
             model=model,
@@ -102,6 +140,9 @@ def run_golden_suite(
             max_cost=max_cost,
             max_loops=max_loops,
             api_key_env_var=api_key_env_var,
+            schedule_root=None,
+            enable_subagents=False,
+            enable_web=False,
         )
         instruction = (task_dir / "instruction.md").read_text()
         agent_result = agent.run(instruction)
@@ -118,20 +159,10 @@ def run_golden_suite(
                 "workspace": str(workspace),
             }
         )
-    summary = {
-        "suite": str(suite_dir),
-        "passed": sum(1 for row in results if row["passed"]),
-        "total": len(results),
-        "results": [
-            {
-                "task": row["task"],
-                "passed": row["passed"],
-                "cost_usd": row["cost_usd"],
-                "loops": row["loops"],
-            }
-            for row in results
-        ],
+        _write_summary(run_path, suite_dir, results)
+    summary = _write_summary(run_path, suite_dir, results)
+    return {
+        "summary_path": str(run_path / "summary.json"),
+        "summary": summary,
+        "results": results,
     }
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
-    (run_path / "full.json").write_text(json.dumps(results, indent=2, default=str) + "\n")
-    return {"summary_path": str(summary_path), "summary": summary, "results": results}

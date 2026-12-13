@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from clu.agents.base_agent import BaseAgent
 from clu.agents.subagent import SubagentTool
-from clu.prompts.research_agent import RESEARCH_AGENT_SYSTEM_PROMPT
+from clu.prompts.research_agent import RESEARCH_AGENT_SYSTEM_PROMPT, WORKER_AGENT_SYSTEM_PROMPT
 from clu.context.compactor import ContextCompactor
 from clu.context import Context, InMemoryContext
 from clu.dotenv import load_dotenv
@@ -44,12 +44,13 @@ def build_agent(
     debug: bool = False,
     agent_cls: type[BaseAgent] = BaseAgent,
     enable_subagents: bool = True,
+    enable_web: bool = True,
     _read_only: bool = False,
     tool_directory: str | None = None,
     context: Context | None = None,
 ) -> BaseAgent:
     tools = [BashTool(cwd=cwd, debug=debug, read_only=_read_only)]
-    if not _read_only:
+    if enable_web and not _read_only:
         tools.extend([WebSearchTool(), WebFetchTool()])
     if schedule_root is not None:
         tools.append(
@@ -71,7 +72,9 @@ def build_agent(
         debug=debug,
     )
     if enable_subagents and not _read_only:
-        def build_research_agent() -> BaseAgent:
+        def build_worker_agent() -> BaseAgent:
+            # Worker shell capabilities follow the parent policy; child calls remain
+            # non-recursive, bounded and in the same explicitly selected workspace.
             return build_agent(
                 model_provider=model_provider,
                 model=model,
@@ -82,14 +85,15 @@ def build_agent(
                 schedule_root=None,
                 debug=debug,
                 enable_subagents=False,
-                _read_only=True,
+                enable_web=enable_web,
+                _read_only=_read_only,
                 tool_directory=tool_directory,
             )
 
         tools.append(
             SubagentTool(
-                build_research_agent,
-                max_children=3,
+                build_worker_agent,
+                max_children=50,
                 max_total_cost_usd=max_cost * 0.75,
                 max_child_cost_usd=max_cost * 0.25,
             )
@@ -101,7 +105,7 @@ def build_agent(
         max_cost=max_cost,
         compactor=ContextCompactor(model_instance),
         context=context if context is not None else InMemoryContext(),
-        **({"system_prompt": RESEARCH_AGENT_SYSTEM_PROMPT} if _read_only and agent_cls is BaseAgent else {}),
+        **({"system_prompt": WORKER_AGENT_SYSTEM_PROMPT} if enable_subagents and agent_cls is BaseAgent else ({"system_prompt": RESEARCH_AGENT_SYSTEM_PROMPT} if _read_only and agent_cls is BaseAgent else {})),
         tool_directory=tool_directory or os.environ.get("CLU_TOOLS_DIR", "~/.clu/tools"),
     )
     agent.max_loop_count = max_loops
