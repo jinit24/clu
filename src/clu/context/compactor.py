@@ -41,6 +41,11 @@ class ContextCompactor:
             )
         if force or self._needs_auto_compact(projected):
             projected = self._auto_compact(projected)
+        if self._standing_text_exceeds_budget(projected):
+            raise ValueError(
+                "Conversation history exceeds the model input budget even after "
+                "compacting tool outputs; reduce the task/history or increase max_input_tokens."
+            )
         note = context_budget_message(projected, self.model)
         if note is not None:
             projected.append(note)
@@ -66,14 +71,21 @@ class ContextCompactor:
         limit = _max_input(self.model)
         if limit is None:
             return False
-        return estimate_tokens(messages) > int(limit * AUTO_COMPACT_FRACTION)
+        # System prompts are fixed request overhead and must not by themselves
+        # trigger a summarization call. The standalone user-input guard handles
+        # tasks that cannot fit at all; compact accumulated conversation history.
+        history = [message for message in messages if message.get("role") != "system"]
+        return estimate_tokens(history) > int(limit * AUTO_COMPACT_FRACTION)
 
     def _standing_text_exceeds_budget(self, messages: list[dict]) -> bool:
         limit = _max_input(self.model)
         if limit is None:
             return False
         standing = [message for message in messages if message.get("role") in {"system", "user"}]
-        return estimate_tokens(standing) > limit
+        user_text = [message for message in messages if message.get("role") == "user"]
+        # System instructions are fixed model overhead; reject impossible user
+        # input only when the user-provided task alone cannot fit.
+        return estimate_tokens(user_text) > limit
 
 
 def _summary_transcript(messages: list[dict]) -> list[dict]:

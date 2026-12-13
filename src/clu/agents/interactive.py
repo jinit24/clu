@@ -38,6 +38,8 @@ class InteractiveAgent(BaseAgent):
         result: dict | list = {}
         while True:
             if self.cost_usd >= self.max_cost_usd:
+                # Return the standard terminal status so the CLI reports why
+                # the interactive session stopped, even after an answer.
                 return {"role": "exit", "content": "CostLimitExceeded", "cost_usd": self.cost_usd}
             lines = self._read_turn(source, waiting_for_user)
             if lines is None:
@@ -48,6 +50,7 @@ class InteractiveAgent(BaseAgent):
             waiting_for_user = isinstance(result, dict)
             if waiting_for_user and on_result is not None:
                 on_result(result)
+
 
     def _read_turn(self, source, waiting_for_user: bool) -> list[str] | None:
         lines = _meaningful(source.drain())

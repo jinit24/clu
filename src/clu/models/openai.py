@@ -6,6 +6,14 @@ import sys
 from collections.abc import Callable
 
 
+def _emit_status(on_status, text, last_status):
+    if not isinstance(text, str) or not text.strip() or text.strip() == last_status:
+        return last_status
+    cleaned = text.strip()
+    on_status(cleaned)
+    return cleaned
+
+
 # Context window and maximum input tokens, from the model card.
 _CONTEXT_LIMITS = {
     "gpt-6-luna": (1_050_000, 922_000),
@@ -48,15 +56,23 @@ class OpenAIModel:
             self.client = self._build_client(openai_client_factory)
 
     def call(self, messages: list[dict], **kwargs) -> dict:
+        on_tool_call = kwargs.pop("on_tool_call", None)
+        on_status = kwargs.pop("on_status", None)
         if self.reasoning_effort is not None and "reasoning" not in kwargs:
             kwargs["reasoning"] = {"effort": self.reasoning_effort}
 
-        response = self.client.responses.create(
-            model=self.model,
-            input=self._format_input(messages),
-            **kwargs,
-        )
+        formatted = self._format_input(messages)
+        if on_tool_call is not None or on_status is not None:
+            response = self._create_streaming(formatted, on_tool_call, on_status, **kwargs)
+        else:
+            response = self.client.responses.create(
+                model=self.model,
+                input=formatted,
+                **kwargs,
+            )
+        return self._message_from_response(response)
 
+    def _message_from_response(self, response) -> dict:
         native_tool_calls = self._extract_native_tool_calls(response)
         text = self._extract_text(response)
         message = (
@@ -73,6 +89,74 @@ class OpenAIModel:
             "model": self.model,
         }
         return message
+
+    def _create_streaming(self, formatted, on_tool_call, on_status, **kwargs):
+        """Show each function call as the model emits it, before the response ends."""
+        kwargs.pop("stream", None)
+        stream = self.client.responses.create(
+            model=self.model,
+            input=formatted,
+            stream=True,
+            **kwargs,
+        )
+        names: dict[int, tuple[str, str | None]] = {}
+        response = None
+        last_status = None
+        for event in stream:
+            event_type = self._get(event, "type")
+            if event_type == "response.output_item.added":
+                item = self._get(event, "item")
+                if self._get(item, "type") != "function_call":
+                    continue
+                index = self._get(event, "output_index")
+                name = self._get(item, "name") or "tool"
+                call_id = self._get(item, "call_id")
+                names[index] = (name, call_id)
+                if on_tool_call is not None:
+                    on_tool_call(self._tool_call_from_item(item))
+            elif event_type == "response.function_call_arguments.done" and on_tool_call is not None:
+                index = self._get(event, "output_index")
+                name, call_id = names.get(index, ("tool", None))
+                on_tool_call(
+                    {
+                        "name": name,
+                        "args": self._parse_args(self._get(event, "arguments", {})),
+                        **({"call_id": call_id} if call_id else {}),
+                    }
+                )
+            elif event_type == "response.reasoning_summary_text.done" and on_status is not None:
+                last_status = _emit_status(on_status, self._get(event, "text"), last_status)
+            elif event_type == "response.reasoning_summary_part.done" and on_status is not None:
+                part = self._get(event, "part")
+                text = self._get(part, "text") if part is not None else None
+                last_status = _emit_status(on_status, text, last_status)
+            elif event_type in {"response.completed", "response.incomplete", "response.failed"}:
+                response = self._get(event, "response")
+        if response is None and hasattr(stream, "get_final_response"):
+            response = stream.get_final_response()
+        if response is None:
+            raise RuntimeError("model stream ended without a response")
+        return response
+
+    def _tool_call_from_item(self, item) -> dict:
+        tool_call = {
+            "name": self._get(item, "name") or "tool",
+            "args": self._parse_args(self._get(item, "arguments", {})),
+        }
+        call_id = self._get(item, "call_id")
+        if call_id is not None:
+            tool_call["call_id"] = call_id
+        return tool_call
+
+    def _parse_args(self, args) -> dict:
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args else {}
+            except json.JSONDecodeError:
+                return {}
+        if isinstance(args, dict):
+            return args
+        return {}
 
     def _extract_native_tool_calls(self, response) -> list[dict]:
         tool_calls = []

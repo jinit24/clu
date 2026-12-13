@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 
@@ -56,6 +58,8 @@ class BashTool:
         self.max_output_chars = max_output_chars
         self.debug = debug
         self.debug_stream = debug_stream if debug_stream is not None else sys.stderr
+        # Set by the terminal display so command output is printed while it runs.
+        self.on_output = None
 
     def call(self, args: dict) -> dict:
         command = args["command"]
@@ -68,6 +72,9 @@ class BashTool:
                 "timed_out": False,
                 "truncated": False,
             }
+
+        if self.on_output is not None:
+            return self._call_streaming(command)
 
         try:
             result = subprocess.run(
@@ -108,6 +115,71 @@ class BashTool:
                 error.stderr,
                 timed_out=True,
             )
+
+    def _call_streaming(self, command: str) -> dict:
+        """Run a command and report each output line before the process exits."""
+        process = subprocess.Popen(
+            ["/bin/bash", "-c", command],
+            cwd=self.cwd,
+            env=self._subprocess_env(),
+            text=True,
+            errors="replace",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+        threads = [
+            threading.Thread(target=self._read_pipe, args=(process.stdout, stdout_parts, "stdout")),
+            threading.Thread(target=self._read_pipe, args=(process.stderr, stderr_parts, "stderr")),
+        ]
+        for thread in threads:
+            thread.start()
+        timed_out = False
+        try:
+            try:
+                process.wait(timeout=self.timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                self._stop_process(process)
+        finally:
+            if process.poll() is None:
+                self._stop_process(process)
+            for thread in threads:
+                thread.join()
+        self._trace(
+            command,
+            "".join(stdout_parts),
+            "".join(stderr_parts),
+            timed_out=timed_out,
+            why="streaming reader decoded stdout and stderr as text",
+        )
+        return self._result(
+            command,
+            None if timed_out else process.returncode,
+            "".join(stdout_parts),
+            "".join(stderr_parts),
+            timed_out=timed_out,
+        )
+
+    def _read_pipe(self, pipe, parts: list[str], stream_name: str) -> None:
+        try:
+            for line in iter(pipe.readline, ""):
+                parts.append(line)
+                if self.on_output is not None:
+                    self.on_output(stream_name, line)
+        finally:
+            pipe.close()
+
+    def _stop_process(self, process: subprocess.Popen) -> None:
+        if process.poll() is not None:
+            return
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            process.kill()
+        process.wait()
 
     def _result(self, command: str, exit_code, stdout, stderr, timed_out: bool) -> dict:
         bounded_stdout, stdout_truncated = self._bound(stdout)

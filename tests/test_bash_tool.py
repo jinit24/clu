@@ -105,6 +105,32 @@ class BashToolTest(unittest.TestCase):
         self.assertEqual(result["exit_code"], 0, result["stderr"])
         self.assertEqual(result["stdout"], "ok\n")
 
+    def test_on_output_receives_stdout_and_stderr_lines(self):
+        lines = []
+        tool = BashTool()
+        tool.on_output = lambda stream, line: lines.append((stream, line))
+
+        result = tool.call({"command": "printf 'one\\ntwo\\n'; printf 'err\\n' >&2"})
+
+        self.assertEqual(result["stdout"], "one\ntwo\n")
+        self.assertEqual(result["stderr"], "err\n")
+        self.assertIn(("stdout", "one\n"), lines)
+        self.assertIn(("stdout", "two\n"), lines)
+        self.assertIn(("stderr", "err\n"), lines)
+
+    def test_on_output_timeout_returns_text(self):
+        lines = []
+        tool = BashTool(timeout_seconds=1)
+        tool.on_output = lambda stream, line: lines.append(line)
+
+        result = tool.call({"command": "printf 'hello\\n'; sleep 5"})
+
+        self.assertTrue(result["timed_out"])
+        self.assertIsNone(result["exit_code"])
+        self.assertIsInstance(result["stdout"], str)
+        self.assertIn("hello", result["stdout"])
+        self.assertTrue(any("hello" in line for line in lines))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,6 +105,27 @@ class InteractiveAgentTest(unittest.TestCase):
         self.assertEqual(result["content"], "three")
         self.assertEqual(len(model.seen_messages), 3)
 
+    def test_cost_limit_after_answer_returns_cost_limit_status(self):
+        from clu.agents.interactive import InteractiveAgent
+
+        class CostedModel:
+            def call(self, messages, **kwargs):
+                return {
+                    "role": "assistant",
+                    "content": "answer",
+                    "extra": {"cost_usd": 1.0053},
+                }
+
+        agent = InteractiveAgent(model=CostedModel(), tools=[], max_cost=1.0)
+        shown = []
+        result = agent.run("start", source=ScriptedSteer(["continue"]), on_result=shown.append)
+
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0]["content"], "answer")
+        self.assertEqual(result["content"], "CostLimitExceeded")
+        self.assertEqual(result["cost_usd"], 1.0053)
+        self.assertEqual(agent.loop_count, 1)
+
     def test_base_agent_run_does_not_read_a_later_message(self):
         model = FakeModel(
             [

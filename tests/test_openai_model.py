@@ -369,6 +369,86 @@ class OpenAIModelTest(unittest.TestCase):
 
         self.assertEqual(captured["api_key"], "env-key")
 
+    def test_streaming_reports_a_tool_call_before_the_response_finishes(self):
+        progress = []
+
+        class StreamingResponses:
+            def __init__(self):
+                self.calls = []
+
+            def create(self, **kwargs):
+                self.calls.append(kwargs)
+
+                def events():
+                    yield {
+                        "type": "response.output_item.added",
+                        "output_index": 0,
+                        "item": {
+                            "type": "function_call",
+                            "name": "bash",
+                            "call_id": "call_1",
+                            "arguments": "",
+                        },
+                    }
+                    progress.append("after-name")
+                    yield {
+                        "type": "response.function_call_arguments.done",
+                        "output_index": 0,
+                        "arguments": json.dumps({"command": "ls"}),
+                    }
+                    progress.append("after-args")
+                    yield {
+                        "type": "response.reasoning_summary_text.done",
+                        "text": "Looking through the repo",
+                    }
+                    yield {
+                        "type": "response.reasoning_summary_part.done",
+                        "part": {"text": "Looking through the repo", "type": "summary_text"},
+                    }
+                    yield {
+                        "type": "response.completed",
+                        "response": {
+                            "output": [
+                                {
+                                    "type": "function_call",
+                                    "name": "bash",
+                                    "arguments": json.dumps({"command": "ls"}),
+                                    "call_id": "call_1",
+                                }
+                            ],
+                            "usage": {"input_tokens": 3, "output_tokens": 2},
+                        },
+                    }
+
+                return events()
+
+        responses = StreamingResponses()
+
+        class StreamingClient:
+            pass
+
+        client = StreamingClient()
+        client.responses = responses
+        model = OpenAIModel(model="test-model", client=client)
+        seen = []
+        statuses = []
+
+        result = model.call(
+            [{"role": "user", "content": "hi"}],
+            on_tool_call=lambda call: seen.append((dict(call), progress.copy())),
+            on_status=statuses.append,
+        )
+
+        self.assertTrue(responses.calls[0]["stream"])
+        self.assertEqual(seen[0][0]["name"], "bash")
+        self.assertEqual(seen[0][0]["call_id"], "call_1")
+        self.assertEqual(seen[0][1], [])
+        self.assertEqual(seen[1][0]["args"], {"command": "ls"})
+        self.assertEqual(seen[1][1], ["after-name"])
+        self.assertEqual(statuses, ["Looking through the repo"])
+        self.assertEqual(result["tool_calls"][0]["args"]["command"], "ls")
+        self.assertEqual(result["tool_calls"][0]["call_id"], "call_1")
+
     def test_missing_api_key_names_expected_environment_variable(self):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValueError, "CLU_OPENAI_API_KEY"):

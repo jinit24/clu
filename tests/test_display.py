@@ -1,9 +1,12 @@
 import io
 import json
+import time
 import unittest
 
 from clu.agents.base_agent import BaseAgent
+from clu.agents.subagent import SubagentTool
 from clu.run.display import PlainDisplay, TerminalDisplay, attach_display
+from clu.tools.bash import BashTool
 
 
 class ScriptedModel:
@@ -147,6 +150,165 @@ class TerminalDisplayTest(unittest.TestCase):
         self.assertIn("$0.125", text)
         self.assertTrue(text.endswith("steer › "))
 
+    def test_tool_call_is_shown_before_the_tool_starts(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        seen = {}
 
-if __name__ == "__main__":
-    unittest.main()
+        class SearchTool:
+            name = "web_search"
+            schema = {"type": "function", "name": "web_search"}
+
+            def call(self, args):
+                seen["before"] = stream.getvalue()
+                return {"results": []}
+
+        class Model:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    kwargs["on_tool_call"](
+                        {
+                            "name": "web_search",
+                            "args": {"query": "maintenance ROI"},
+                            "call_id": "c1",
+                        }
+                    )
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "name": "web_search",
+                                "args": {"query": "maintenance ROI"},
+                                "call_id": "c1",
+                            }
+                        ],
+                    }
+                return {"role": "assistant", "content": "done"}
+
+        agent = BaseAgent(model=Model(), tools=[SearchTool()], max_cost=1)
+        agent.max_loop_count = 3
+        attach_display(agent, display)
+        agent.run("search")
+
+        self.assertIn("web_search", seen["before"])
+        self.assertIn("maintenance ROI", seen["before"])
+        self.assertNotIn("chars", seen["before"])
+
+    def test_bash_output_is_shown_while_the_command_runs(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+
+        class Model:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"name": "bash", "args": {"command": "printf 'hello-live\\n'"}}
+                        ],
+                    }
+                return {"role": "assistant", "content": "done"}
+
+        agent = BaseAgent(model=Model(), tools=[BashTool()], max_cost=1)
+        agent.max_loop_count = 3
+        attach_display(agent, display)
+        agent.run("print")
+
+        text = stream.getvalue()
+        self.assertIn("│ hello-live", text)
+        self.assertLess(text.index("│ hello-live"), text.index("chars"))
+
+    def test_slow_tool_prints_still_running(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.pulse_seconds = 0.05
+
+        class SlowTool:
+            name = "bash"
+            schema = {"type": "function", "name": "bash"}
+
+            def call(self, args):
+                time.sleep(0.5)
+                return {"stdout": "", "exit_code": 0}
+
+        class Model:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{"name": "bash", "args": {"command": "sleep"}}],
+                    }
+                return {"role": "assistant", "content": "done"}
+
+        agent = BaseAgent(model=Model(), tools=[SlowTool()], max_cost=1)
+        agent.max_loop_count = 3
+        attach_display(agent, display)
+        agent.run("wait")
+
+        self.assertIn("still running", stream.getvalue())
+
+    def test_subagent_tool_calls_are_shown_while_the_child_works(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.pulse_seconds = 30
+
+        class ChildModel:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"name": "bash", "args": {"command": "printf 'from-child\\n'"}}
+                        ],
+                    }
+                return {"role": "assistant", "content": "found it"}
+
+        def factory():
+            child = BaseAgent(model=ChildModel(), tools=[BashTool()], max_cost=1)
+            child.max_loop_count = 3
+            return child
+
+        class ParentModel:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"name": "subagent", "args": {"task": "find the parser"}}
+                        ],
+                    }
+                return {"role": "assistant", "content": "ok"}
+
+        parent = BaseAgent(model=ParentModel(), tools=[SubagentTool(factory)], max_cost=1)
+        parent.max_loop_count = 3
+        attach_display(parent, display)
+        parent.run("go")
+
+        text = stream.getvalue()
+        self.assertIn("│ from-child", text)
+        self.assertIn("printf 'from-child", text)

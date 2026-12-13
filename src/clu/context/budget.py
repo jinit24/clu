@@ -21,6 +21,6 @@ def context_budget_message(messages: list[dict], model) -> dict | None:
         "content": (
             f"Context window is {window} tokens. Maximum input is {max_input} tokens. "
             f"This history is about {used} tokens, leaving about "
-            f"{max(max_input - used, 0)} input tokens."
+            f"{max_input - used} input tokens."
         ),
     }

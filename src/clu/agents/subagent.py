@@ -7,7 +7,7 @@ from clu.agents.base_agent import BaseAgent
 
 
 class SubagentTool:
-    """Delegate a bounded, isolated research task to a child agent.
+    """Delegate a bounded task to an isolated child agent.
 
     The child gets a fresh conversation context and only the tools explicitly
     supplied by the factory. Its transcript is never merged into the parent;
@@ -20,7 +20,7 @@ class SubagentTool:
         self,
         agent_factory: Callable[[], BaseAgent],
         *,
-        max_children: int = 3,
+        max_children: int = 50,
         max_task_chars: int = 8_000,
         max_result_chars: int = 12_000,
         max_total_cost_usd: float = 0.0,
@@ -42,14 +42,15 @@ class SubagentTool:
             "type": "function",
             "name": self.name,
             "description": (
-                "Delegate an independent, read-only research task to a sub-agent. "
-                "It has a separate context and returns findings; it cannot edit files. "
-                "Use for bounded exploration that can be summarized back to you."
+                "Delegate a bounded coding, research, analysis, or review task to a sub-agent. "
+                "It has a separate context and returns a concise handoff. Child capabilities "
+                "are controlled by the host. You remain responsible for reviewing its work, "
+                "checking evidence, running validation, and meeting quality/performance goals."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "task": {"type": "string", "description": "A specific research question and expected evidence."},
+                    "task": {"type": "string", "description": "A bounded task with scope, constraints, acceptance criteria, and expected handoff/evidence."},
                 },
                 "required": ["task"],
                 "additionalProperties": False,
@@ -67,11 +68,11 @@ class SubagentTool:
 
         if self.max_total_cost_usd and self.total_cost_usd >= self.max_total_cost_usd:
             return {"status": "budget_exhausted", "spent_usd": self.total_cost_usd}
-        self.calls += 1
         child = self.agent_factory()
-        if self.max_child_cost_usd:
-            remaining = self.max_total_cost_usd - self.total_cost_usd if self.max_total_cost_usd else self.max_child_cost_usd
+        if self.max_child_cost_usd > 0:
+            remaining = self.max_total_cost_usd - self.total_cost_usd if self.max_total_cost_usd > 0 else self.max_child_cost_usd
             child.max_cost_usd = min(self.max_child_cost_usd, remaining)
+        self.calls += 1
         try:
             result = child.run(task.strip())
             if not isinstance(result, dict):
