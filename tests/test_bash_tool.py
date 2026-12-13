@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 import unittest
@@ -8,6 +9,38 @@ from clu.tools import BashTool
 
 
 class BashToolTest(unittest.TestCase):
+    def test_call_truncates_stdout_past_the_output_limit(self):
+        tool = BashTool(max_output_chars=8)
+
+        result = tool.call({"command": "printf '0123456789'"})
+
+        self.assertEqual(result["exit_code"], 0)
+        self.assertTrue(result["truncated"])
+        self.assertTrue(result["stdout"].startswith("01234567"))
+        self.assertIn("omitted 2 chars", result["stdout"])
+        self.assertIn("truncated at 8 chars", result["stdout"])
+        self.assertIn("specific files", result["stdout"])
+
+    def test_schema_states_the_output_limit_on_the_command(self):
+        tool = BashTool(max_output_chars=1000)
+
+        description = tool.schema["description"]
+        command = tool.schema["parameters"]["properties"]["command"]["description"]
+
+        self.assertIn("1000", description)
+        self.assertIn("1000", command)
+        self.assertIn("Do not list or print a whole tree", command)
+
+    def test_timeout_truncates_partial_stdout(self):
+        tool = BashTool(timeout_seconds=1, max_output_chars=4)
+
+        result = tool.call({"command": "printf '0123456789'; sleep 3"})
+
+        self.assertTrue(result["timed_out"])
+        self.assertTrue(result["truncated"])
+        self.assertTrue(result["stdout"].startswith("0123"))
+        self.assertIn("omitted 6 chars", result["stdout"])
+
     def test_call_runs_command_and_returns_output(self):
         tool = BashTool()
 
@@ -26,6 +59,37 @@ class BashToolTest(unittest.TestCase):
 
         self.assertEqual(result["exit_code"], 7)
         self.assertFalse(result["timed_out"])
+
+    def test_timeout_returns_text_not_bytes(self):
+        tool = BashTool(timeout_seconds=1)
+
+        result = tool.call({"command": "printf 'hello\\n'; sleep 3"})
+
+        self.assertTrue(result["timed_out"])
+        self.assertIsInstance(result["stdout"], str)
+        self.assertIsInstance(result["stderr"], str)
+        self.assertIn("hello", result["stdout"])
+
+    def test_debug_trace_explains_timeout_bytes(self):
+        trace = io.StringIO()
+        tool = BashTool(timeout_seconds=1, debug=True, debug_stream=trace)
+
+        result = tool.call({"command": "printf 'hello\\n'; sleep 3"})
+
+        text = trace.getvalue()
+        self.assertIn("TimeoutExpired", text)
+        self.assertIn("bytes", text)
+        self.assertIn("str", text)
+        self.assertIsInstance(result["stdout"], str)
+        self.assertIn("hello", result["stdout"])
+
+    def test_binary_stdout_is_text(self):
+        tool = BashTool()
+
+        result = tool.call({"command": "printf '\\200'"})
+
+        self.assertIsInstance(result["stdout"], str)
+        self.assertEqual(result["exit_code"], 0)
 
     def test_call_exposes_current_python_on_path(self):
         tool = BashTool()
