@@ -1,5 +1,7 @@
 from typing import Protocol
 
+from clu.context.protocol import Context
+
 class Model(Protocol):
     def call(self, messages: list[dict[str, str]], **kwargs) -> dict: ...
 
@@ -12,6 +14,7 @@ class Tool(Protocol):
     def call(self, args: dict) -> dict: ...
 
 __all__ = [
+    "Context",
     "Model",
     "Agent",
     "Tool",
