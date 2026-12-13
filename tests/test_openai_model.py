@@ -22,6 +22,18 @@ class FakeClient:
 
 
 class OpenAIModelTest(unittest.TestCase):
+    def test_gpt_6_luna_exposes_its_context_window(self):
+        model = OpenAIModel(model="gpt-6-luna", client=FakeClient({}))
+
+        self.assertEqual(model.context_window_tokens, 1_050_000)
+        self.assertEqual(model.max_input_tokens, 922_000)
+
+    def test_unknown_model_has_no_assumed_context_window(self):
+        model = OpenAIModel(model="test-model", client=FakeClient({}))
+
+        self.assertIsNone(model.context_window_tokens)
+        self.assertIsNone(model.max_input_tokens)
+
     def test_call_uses_python_sdk_responses_create(self):
         client = FakeClient(
             {
@@ -151,6 +163,32 @@ class OpenAIModelTest(unittest.TestCase):
         self.assertEqual(api_input[2]["type"], "function_call_output")
         self.assertEqual(api_input[2]["call_id"], "call_123")
         self.assertIn('"stdout"', api_input[2]["output"])
+
+    def test_call_formats_timed_out_tool_output_when_stdout_is_bytes(self):
+        client = FakeClient({"output_text": "done"})
+        model = OpenAIModel(model="test-model", client=client)
+
+        model.call(
+            [
+                {
+                    "role": "tool",
+                    "name": "bash",
+                    "call_id": "call_timeout",
+                    "content": {
+                        "command": "sleep 30",
+                        "exit_code": None,
+                        "stdout": b"hello\n",
+                        "stderr": None,
+                        "timed_out": True,
+                    },
+                }
+            ]
+        )
+
+        output = json.loads(client.responses.calls[0]["input"][0]["output"])
+        self.assertEqual(output["stdout"], "hello\n")
+        self.assertEqual(output["stderr"], "")
+        self.assertIs(output["timed_out"], True)
 
     def test_call_serializes_internal_tool_messages_for_api_input(self):
         client = FakeClient({"output_text": "done"})

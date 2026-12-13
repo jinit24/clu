@@ -2,21 +2,31 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Callable
+
+
+# Context window and maximum input tokens, from the model card.
+_CONTEXT_LIMITS = {
+    "gpt-6-luna": (1_050_000, 922_000),
+}
 
 
 class OpenAIModel:
     def __init__(
         self,
-        model: str = "gpt-4o-mini",
+        model: str = "gpt-6-luna",
         api_key: str | None = None,
         env_var: str = "OPENAI_API_KEY",
         timeout_seconds: int = 60,
         client=None,
         openai_client_factory: Callable | None = None,
-        input_cost_per_million_tokens: float = 0.15,
-        output_cost_per_million_tokens: float = 0.60,
+        input_cost_per_million_tokens: float = 0.10,
+        output_cost_per_million_tokens: float = 0.50,
         reasoning_effort: str | None = "low",
+        context_window_tokens: int | None = None,
+        max_input_tokens: int | None = None,
+        debug: bool = False,
     ):
         self.model = model
         self.env_var = env_var
@@ -26,6 +36,11 @@ class OpenAIModel:
         self.input_cost_per_million_tokens = input_cost_per_million_tokens
         self.output_cost_per_million_tokens = output_cost_per_million_tokens
         self.reasoning_effort = reasoning_effort
+        self.debug = debug
+        if context_window_tokens is None and max_input_tokens is None:
+            context_window_tokens, max_input_tokens = _CONTEXT_LIMITS.get(model, (None, None))
+        self.context_window_tokens = context_window_tokens
+        self.max_input_tokens = max_input_tokens
 
         if self.client is None and not self.api_key:
             raise ValueError(f"{self.env_var} is required")
@@ -165,14 +180,16 @@ class OpenAIModel:
     def _format_input_message(self, message: dict) -> dict | list[dict]:
         role = message.get("role", "user")
         if role == "tool":
+            if self.debug:
+                self._trace_tool_content(message)
             if message.get("call_id"):
                 return {
                     "type": "function_call_output",
                     "call_id": message["call_id"],
-                    "output": json.dumps(message.get("content", {}), indent=2),
+                    "output": self._dump_tool_content(message.get("content", {})),
                 }
             name = message.get("name", "unknown")
-            content = json.dumps(message.get("content", {}), indent=2)
+            content = self._dump_tool_content(message.get("content", {}))
             return {
                 "role": "user",
                 "content": f"Tool result from {name}:\n{content}",
@@ -204,6 +221,43 @@ class OpenAIModel:
             "role": role,
             "content": message.get("content", ""),
         }
+
+    def _dump_tool_content(self, content) -> str:
+        return json.dumps(self._tool_content_for_json(content), indent=2)
+
+    def _tool_content_for_json(self, content):
+        if isinstance(content, dict):
+            ready = {}
+            for key, value in content.items():
+                if key in {"stdout", "stderr"} and value is None:
+                    ready[key] = ""
+                else:
+                    ready[key] = self._json_value(value)
+            return ready
+        return self._json_value(content)
+
+    def _json_value(self, value):
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="replace")
+        if isinstance(value, dict):
+            return {key: self._json_value(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._json_value(item) for item in value]
+        return value
+
+    def _trace_tool_content(self, message: dict) -> None:
+        content = message.get("content", {})
+        if not isinstance(content, dict):
+            kinds = type(content).__name__
+            why = "tool content is not a dict, so json.dumps may fail"
+        else:
+            kinds = " ".join(f"{key}={type(value).__name__}" for key, value in content.items())
+            if any(isinstance(value, bytes) for value in content.values()):
+                why = "a field is still bytes, so json.dumps will raise"
+            else:
+                why = "every field is JSON-safe, so this becomes the function_call_output string"
+        print(f"model tool content: {kinds}", file=sys.stderr)
+        print(f"model why: {why}", file=sys.stderr)
 
     def _estimate_cost(self, usage: dict) -> float:
         input_tokens = usage.get("input_tokens", 0)
