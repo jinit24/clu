@@ -1,4 +1,5 @@
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,6 +37,21 @@ class JsonlContextTest(unittest.TestCase):
             path.write_text("{bad}\n")
             with self.assertRaises(ValueError):
                 JsonlContext(path, resume=True)
+
+    def test_add_restores_the_transcript_after_the_session_directory_is_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sessions" / "hi.jsonl"
+            context = JsonlContext(path)
+            context.add({"role": "user", "content": "hi"})
+            shutil.rmtree(path.parent)
+
+            context.add({"role": "assistant", "content": "still here"})
+
+            resumed = JsonlContext(path, resume=True)
+            self.assertEqual(resumed.messages(), [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "still here"},
+            ])
 
     def test_new_session_replaces_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:

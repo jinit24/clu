@@ -51,6 +51,34 @@ class CliTest(unittest.TestCase):
             self.assertEqual(messages[0]["role"], "system")
             self.assertEqual(messages[-1]["role"], "assistant")
 
+    def test_named_repo_session_is_created_listed_and_resumed(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            env = {"PYTHONPATH": str(Path.cwd() / "src")}
+            first = subprocess.run(
+                [sys.executable, "-m", "clu.run", "say hello world", "--model-provider", "demo", "--interactive"],
+                input="", env=env, text=True, capture_output=True, timeout=5, cwd=directory,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            name = next(line.split(": ", 1)[1].split(" ", 1)[0] for line in first.stderr.splitlines() if line.startswith("Session:"))
+            stored = Path(directory) / ".clu" / "sessions" / f"{name}.jsonl"
+            self.assertTrue(stored.is_file())
+            listing = subprocess.run(
+                [sys.executable, "-m", "clu.run", "unused", "--list-sessions"],
+                env=env, text=True, capture_output=True, timeout=5, cwd=directory,
+            )
+            self.assertEqual(listing.returncode, 0, listing.stderr)
+            self.assertIn(name, listing.stdout)
+            resumed = subprocess.run(
+                [sys.executable, "-m", "clu.run", "follow up", "--model-provider", "demo", "--interactive", "--session", name],
+                input="", env=env, text=True, capture_output=True, timeout=5, cwd=directory,
+            )
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            messages = [json.loads(line) for line in stored.read_text().splitlines()]
+            self.assertTrue(any(m.get("content") == "follow up" for m in messages))
+
     def test_interactive_demo_answers_then_stops_on_eof(self):
         result = subprocess.run(
             [

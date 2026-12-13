@@ -22,6 +22,7 @@ class JsonlContext:
 
     def clear(self) -> None:
         self._messages.clear()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("", encoding="utf-8")
 
     def _load(self) -> None:
@@ -45,8 +46,14 @@ class JsonlContext:
     def add(self, *messages: dict) -> None:
         if not messages:
             return
-        lines = "".join(json.dumps(message, ensure_ascii=False, default=str) + "\n" for message in messages)
-        with self.path.open("a", encoding="utf-8") as stream:
+        # The session directory can disappear while the process is running,
+        # for example when a tool deletes `.clu`. Recreate it and, if the
+        # transcript file is gone, write the in-memory history back.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        missing = not self.path.exists()
+        payload = [*self._messages, *messages] if missing else messages
+        lines = "".join(json.dumps(message, ensure_ascii=False, default=str) + "\n" for message in payload)
+        with self.path.open("w" if missing else "a", encoding="utf-8") as stream:
             stream.write(lines)
             stream.flush()
             os.fsync(stream.fileno())
@@ -57,4 +64,5 @@ class JsonlContext:
 
     def clear(self) -> None:
         self._messages.clear()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("", encoding="utf-8")
