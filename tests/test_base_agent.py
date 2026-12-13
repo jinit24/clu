@@ -1,4 +1,8 @@
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from clu.agents.base_agent import BaseAgent
 from clu.context.budget import estimate_tokens
@@ -40,6 +44,14 @@ class FakeTool:
         return {"ok": True, "args": args}
 
 
+class CrashingTool:
+    name = "bash"
+    cwd = None
+
+    def call(self, args):
+        raise FileNotFoundError("session gone")
+
+
 class BaseAgentTest(unittest.TestCase):
     def test_run_initializes_context_with_task_content(self):
         model = FakeModel([{"role": "assistant", "content": "done"}])
@@ -52,22 +64,17 @@ class BaseAgentTest(unittest.TestCase):
         self.assertEqual(agent.context.messages()[1], {"role": "user", "content": "hello"})
         self.assertEqual(result["role"], "assistant")
 
-    def test_system_prompt_describes_json_bash_tool_calls(self):
+    def test_system_prompt_is_general_and_evidence_oriented(self):
         model = FakeModel([{"role": "assistant", "content": "done"}])
         agent = BaseAgent(model=model, tools=[])
         agent.max_loop_count = 1
-
         agent.run("hello")
-
         system_prompt = agent.context.messages()[0]["content"]
-        self.assertIn('"tool_calls"', system_prompt)
-        self.assertIn('"name": "bash"', system_prompt)
-        self.assertIn("Do not explain what you would do", system_prompt)
-        self.assertIn("Each tool describes its own limits", system_prompt)
-        self.assertIn("full history is sent on every call", system_prompt)
-        self.assertIn("remaining input", system_prompt)
-        self.assertNotIn("Do not list or print a whole tree", system_prompt)
-        self.assertIn('"evidence"', system_prompt)
+        self.assertIn("general-purpose agent", system_prompt)
+        self.assertIn("Treat worker reports as leads", system_prompt)
+        self.assertIn("verify important claims independently", system_prompt)
+        self.assertNotIn('"name": "bash"', system_prompt)
+
 
     def test_step_executes_model_tool_calls_and_records_results(self):
         model = FakeModel(
@@ -201,6 +208,114 @@ class BaseAgentTest(unittest.TestCase):
             if message["role"] == "user"
         ]
         self.assertEqual(user_messages, ["second"])
+
+    def test_run_nudges_instead_of_early_exit_on_open_ended_task(self):
+        tool = FakeTool()
+        register = (
+            "## Contract register\n"
+            "- core: write_usage doc — usage line when args empty\n"
+            "- types: Path doc — resolve_path + symlinks\n"
+            "- parser: CLI docs — envvar + flag_value\n"
+        )
+        model = FakeModel(
+            [
+                {
+                    "role": "assistant",
+                    "content": "Implemented one repository-discoverable bug fix.",
+                },
+                {"role": "assistant", "content": register},
+                *[
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{"name": "echo", "args": {"value": str(i)}}],
+                    }
+                    for i in range(8)
+                ],
+                {
+                    "role": "assistant",
+                    "content": "Implemented one repository-discoverable bug fix. compileall passed.",
+                },
+                {
+                    "role": "assistant",
+                    "content": (
+                        "Fixed two contract mismatches. Remaining candidates in cli/ "
+                        "were left unfixed; blocked by missing pytest."
+                    ),
+                },
+            ]
+        )
+        agent = BaseAgent(model=model, tools=[tool])
+        agent.max_loop_count = 20
+        task = "Fix all discoverable bugs; find as many as you can."
+
+        result = agent.run(task)
+
+        self.assertIn("Remaining candidates", result["content"])
+        self.assertGreaterEqual(agent._early_exit_nudges, 1)
+        self.assertEqual(len(tool.calls), 8)
+        nudge_contents = [
+            message["content"]
+            for message in agent.context.messages()
+            if message["role"] == "user"
+            and (
+                "Contract register" in message["content"]
+                or "open-ended or under-researched" in message["content"]
+            )
+        ]
+        self.assertGreaterEqual(len(nudge_contents), 1)
+
+    def test_tool_exception_is_recorded_and_returned_to_the_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = CrashingTool()
+            tool.cwd = directory
+            agent = BaseAgent(model=FakeModel([]), tools=[tool])
+            with patch.dict(os.environ, {"CLU_CRASHES_DIR": directory}):
+                result = agent.execute_tool_calls(
+                    {"tool_calls": [{"name": "bash", "args": {"command": "rm -rf .clu"}}]}
+                )
+
+            content = result[0]["content"]
+            self.assertTrue(content["crash"])
+            self.assertIn("FileNotFoundError", content["error"])
+            self.assertIn("Do not repeat", content["instruction"])
+            saved = Path(directory, "events.jsonl").read_text()
+            self.assertIn("rm -rf .clu", saved)
+            self.assertIn("FileNotFoundError", saved)
+
+    def test_run_shows_an_unread_crash_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            from clu.crashes import record_crash
+
+            tool = FakeTool()
+            tool.cwd = directory
+            with patch.dict(os.environ, {"CLU_CRASHES_DIR": directory}):
+                record_crash(
+                    tool="bash",
+                    command="rm -rf .clu",
+                    error="FileNotFoundError: session gone",
+                    traceback="",
+                    cwd=directory,
+                    session=None,
+                )
+                first = BaseAgent(
+                    model=FakeModel([{"role": "assistant", "content": "done"}]),
+                    tools=[tool],
+                )
+                first.max_loop_count = 1
+                first.run("continue")
+                second = BaseAgent(
+                    model=FakeModel([{"role": "assistant", "content": "done"}]),
+                    tools=[tool],
+                )
+                second.max_loop_count = 1
+                second.run("continue")
+
+            first_text = [message["content"] for message in first.context.messages()]
+            second_text = [message["content"] for message in second.context.messages()]
+            self.assertTrue(any("Repair the cause" in text for text in first_text))
+            self.assertTrue(any("rm -rf .clu" in text for text in first_text))
+            self.assertFalse(any("Repair the cause" in text for text in second_text))
 
 
 if __name__ == "__main__":
