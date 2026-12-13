@@ -28,6 +28,7 @@ class ToolRegistry:
                  max_output_bytes: int = 1_000_000):
         self._tools: dict[str, object] = {}
         self._lock = threading.RLock()
+        self.around_call = None
         self.directory = Path(directory).expanduser() if directory else None
         self.cwd = str(Path(cwd).resolve()) if cwd else None
         self.timeout_seconds = timeout_seconds
@@ -74,6 +75,8 @@ class ToolRegistry:
         tool = self.get(name)
         if tool is None:
             raise ValueError(f"Unknown tool: {name}")
+        if self.around_call is not None:
+            return self.around_call(name, args, lambda: tool.call(args))
         return tool.call(args)
 
     def names(self) -> list[str]:
