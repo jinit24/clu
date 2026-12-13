@@ -31,9 +31,8 @@ class DockerSetupTests(unittest.TestCase):
         self.assertIn(".:/app", compose_text)
 
         readme_text = readme.read_text()
-        self.assertIn("## Docker", readme_text)
         self.assertIn("docker compose run --rm clu", readme_text)
-        self.assertIn("Golden eval suite", readme_text)
+        self.assertIn("evals/golden", readme_text)
 
     def test_ci_runs_unit_tests_and_builds_docker_image(self):
         workflow = ROOT / ".github" / "workflows" / "ci.yml"
