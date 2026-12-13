@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -51,8 +53,10 @@ class BashTool:
         debug: bool = False,
         debug_stream=None,
         read_only: bool = False,
+        session_path: str | None = None,
     ):
         self.cwd = cwd
+        self.session_path = session_path
         self.read_only = read_only
         self.timeout_seconds = timeout_seconds
         self.max_output_chars = max_output_chars
@@ -63,6 +67,9 @@ class BashTool:
 
     def call(self, args: dict) -> dict:
         command = args["command"]
+        refusal = _session_deletion_reason(command, self.cwd, self.session_path)
+        if refusal is not None:
+            return self._result(command, 1, "", refusal, timed_out=False)
         if self.read_only and _looks_mutating(command):
             return {
                 "command": command,
@@ -242,7 +249,139 @@ class BashTool:
         path_entries = [entry for entry in current_path.split(os.pathsep) if entry]
         if python_dir not in path_entries:
             env["PATH"] = os.pathsep.join([python_dir, *path_entries])
+        # Keep Clu importable when bash cwd is a different checkout (eval host generate).
+        clu_src = str(Path(__file__).resolve().parents[2])
+        pythonpath = [entry for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry]
+        if clu_src not in pythonpath:
+            env["PYTHONPATH"] = os.pathsep.join([clu_src, *pythonpath])
         return env
+
+
+def _session_deletion_reason(command: str, cwd: str | None, session_path: str | None) -> str | None:
+    """Refuse shell that would remove the live session directory or file."""
+    for segment in _shell_segments(command):
+        if _segment_deletes_protected(segment, cwd, session_path):
+            return (
+                "Refused: this command would delete the agent session "
+                "(.clu, ~/.clu, or the open session file). Do not retry it."
+            )
+    return None
+
+
+def _shell_segments(command: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    quote = None
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote is not None:
+            buf.append(char)
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            buf.append(char)
+            index += 1
+            continue
+        if command.startswith("&&", index) or command.startswith("||", index):
+            parts.append("".join(buf))
+            buf = []
+            index += 2
+            continue
+        if char in {";", "\n"}:
+            parts.append("".join(buf))
+            buf = []
+            index += 1
+            continue
+        buf.append(char)
+        index += 1
+    parts.append("".join(buf))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _segment_deletes_protected(segment: str, cwd: str | None, session_path: str | None) -> bool:
+    if re.search(r"shutil\.rmtree\s*\(|os\.(?:remove|unlink|rmdir)\s*\(", segment):
+        return _text_mentions_protected(segment, cwd, session_path)
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
+        tokens = segment.split()
+    if not tokens:
+        return False
+    if tokens[0] == "sudo":
+        tokens = tokens[1:]
+    if not tokens:
+        return False
+    verb = tokens[0]
+    if verb not in {"rm", "rmdir", "unlink", "mv", "find"}:
+        return False
+    if verb == "find" and "-delete" not in tokens:
+        return False
+    args = []
+    flags_done = False
+    for token in tokens[1:]:
+        if verb != "find" and not flags_done and token == "--":
+            flags_done = True
+            continue
+        if verb != "find" and not flags_done and token.startswith("-"):
+            continue
+        args.append(token)
+    return any(_is_protected_path(arg, cwd, session_path) for arg in args)
+
+
+def _text_mentions_protected(segment: str, cwd: str | None, session_path: str | None) -> bool:
+    if re.search(r"(?:^|[\s'\"=(])(?:\./)?\.clu(?:/|[\s'\"),]|$)", segment):
+        return True
+    if "~/.clu" in segment:
+        return True
+    home_clu = str(Path.home() / ".clu")
+    if home_clu in segment:
+        return True
+    if cwd and str(Path(cwd) / ".clu") in segment:
+        return True
+    return bool(session_path) and str(session_path) in segment
+
+
+def _is_protected_path(arg: str, cwd: str | None, session_path: str | None) -> bool:
+    text = arg.rstrip("/")
+    if text in {".clu", "./.clu", "~/.clu"} or text.startswith((".clu/", "./.clu/", "~/.clu/")):
+        return True
+    expanded = os.path.expanduser(arg)
+    if cwd and not os.path.isabs(expanded):
+        candidate = Path(cwd) / expanded
+    else:
+        candidate = Path(expanded)
+    protected = [Path.home() / ".clu"]
+    if cwd:
+        protected.append(Path(cwd) / ".clu")
+    if session_path:
+        session = Path(session_path).expanduser()
+        protected.append(session)
+        if session.parent.name in {".clu", "sessions"}:
+            protected.append(session.parent)
+    try:
+        candidate_key = candidate.resolve()
+    except OSError:
+        candidate_key = candidate.absolute()
+    for item in protected:
+        try:
+            item_key = item.resolve()
+        except OSError:
+            item_key = item.absolute()
+        if candidate_key == item_key or _is_under(candidate_key, item_key):
+            return True
+    return False
+
+
+def _is_under(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+    except ValueError:
+        return False
+    return True
 
 
 def _looks_mutating(command: str) -> bool:

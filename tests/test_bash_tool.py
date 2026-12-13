@@ -1,6 +1,7 @@
 import io
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -104,6 +105,33 @@ class BashToolTest(unittest.TestCase):
 
         self.assertEqual(result["exit_code"], 0, result["stderr"])
         self.assertEqual(result["stdout"], "ok\n")
+
+    def test_refuses_to_delete_the_session_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / ".clu" / "sessions" / "keep.txt"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("keep")
+            home = root / "home"
+            (home / ".clu").mkdir(parents=True)
+            (home / ".clu" / "keep.txt").write_text("keep")
+            session = root / "session.jsonl"
+            session.write_text("x")
+            tool = BashTool(cwd=str(root), session_path=str(session))
+
+            with patch.dict(os.environ, {"HOME": str(home)}):
+                removed = tool.call({"command": "rm -rf .clu .gitignore.tmp"})
+                home_hit = tool.call({"command": "rm -rf ~/.clu"})
+                session_hit = tool.call({"command": f"rm -f {session}"})
+
+            self.assertEqual(removed["exit_code"], 1)
+            self.assertIn("Do not retry", removed["stderr"])
+            self.assertTrue(marker.is_file())
+            self.assertEqual(home_hit["exit_code"], 1)
+            self.assertTrue((home / ".clu" / "keep.txt").is_file())
+            self.assertEqual(session_hit["exit_code"], 1)
+            self.assertTrue(session.is_file())
+            self.assertEqual(tool.call({"command": "printf ok"})["stdout"], "ok")
 
     def test_on_output_receives_stdout_and_stderr_lines(self):
         lines = []
