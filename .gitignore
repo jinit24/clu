@@ -14,3 +14,6 @@ schedules/locks/
 logs/
 
 evals/golden/**/workspace/
+
+# Local conversation transcripts may contain prompts, tool output, or secrets.
+.clu/sessions/
