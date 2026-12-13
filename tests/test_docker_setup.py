@@ -23,8 +23,8 @@ class DockerSetupTests(unittest.TestCase):
         dockerignore_text = dockerignore.read_text()
         self.assertIn(".env", dockerignore_text)
         self.assertIn(".venv/", dockerignore_text)
-        self.assertIn("evals/checkouts/", dockerignore_text)
         self.assertIn("evals/runs/", dockerignore_text)
+        self.assertNotIn("evals/checkouts/", dockerignore_text)
 
         compose_text = compose.read_text()
         self.assertIn("env_file:", compose_text)
@@ -33,7 +33,7 @@ class DockerSetupTests(unittest.TestCase):
         readme_text = readme.read_text()
         self.assertIn("## Docker", readme_text)
         self.assertIn("docker compose run --rm clu", readme_text)
-        self.assertIn("clu.adapters.swebench_cli", readme_text)
+        self.assertIn("Golden eval suite", readme_text)
 
     def test_ci_runs_unit_tests_and_builds_docker_image(self):
         workflow = ROOT / ".github" / "workflows" / "ci.yml"
@@ -44,4 +44,8 @@ class DockerSetupTests(unittest.TestCase):
         self.assertIn("actions/setup-python", workflow_text)
         self.assertIn("python -m unittest discover -s tests", workflow_text)
         self.assertIn("docker build", workflow_text)
-        self.assertIn("OPENAI_API_KEY", workflow_text)
+        self.assertIn("run_demo_swebench", workflow_text)
+
+
+if __name__ == "__main__":
+    unittest.main()
