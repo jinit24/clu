@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import json
+import os
 import re
 import socket
 import urllib.parse
@@ -10,21 +12,22 @@ from html.parser import HTMLParser
 
 
 class WebSearchTool:
-    """Search the public web via DuckDuckGo HTML results and fetch readable pages."""
+    """Search with a configured SearXNG JSON endpoint (CLU_SEARXNG_URL)."""
 
     name = "web_search"
 
-    def __init__(self, *, timeout: int = 12, max_results: int = 5, max_chars: int = 6_000):
+    def __init__(self, *, timeout: int = 12, max_results: int = 5, max_chars: int = 6_000, endpoint: str | None = None):
         self.timeout = timeout
         self.max_results = max_results
         self.max_chars = max_chars
+        self.endpoint = endpoint.rstrip("/") if endpoint else None
 
     @property
     def schema(self) -> dict:
         return {
             "type": "function",
             "name": self.name,
-            "description": "Search public web pages for current information. Returns titles, URLs, and snippets; cite URLs in answers.",
+            "description": "Search public web pages using a SearXNG JSON endpoint. Returns ranked candidate titles, URLs, and snippets, not verified evidence. Fetch sources before relying on claims; cite URLs. Search errors are distinct from empty results.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -43,32 +46,54 @@ class WebSearchTool:
         count = args.get("max_results", self.max_results)
         if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 8:
             return {"status": "error", "error": "max_results must be an integer from 1 to 8"}
-        url = "https://www.bing.com/search?q=" + urllib.parse.quote_plus(query.strip())
-        try:
-            _validate_public_url(url)
-            page = _get(url, self.timeout, 2_000_000)
-            parser = _BingResults()
-            parser.feed(page.decode("utf-8", errors="replace"))
-            valid_results = [item for item in parser.results
-                             if item["title"] and item["url"].startswith(("http://", "https://"))]
-            query_terms = {term.lower() for term in re.findall(r"[a-zA-Z0-9]{3,}", query)}
-            for item in valid_results:
-                searchable = f"{item['title']} {item['snippet']}".lower()
-                item["_relevance"] = sum(term in searchable for term in query_terms)
-            valid_results = [item for item in valid_results if item["_relevance"] > 0]
-            valid_results.sort(key=lambda item: item["_relevance"], reverse=True)
-            if not valid_results:
-                return {"status": "no_results", "query": query, "results": []}
-            results = []
-            for item in valid_results[:count]:
-                results.append({
-                    "title": item["title"][:300],
-                    "url": item["url"],
-                    "snippet": item["snippet"][:self.max_chars],
-                })
-            return {"status": "ok", "query": query, "results": results}
-        except Exception as error:
-            return {"status": "error", "error": f"web search failed: {type(error).__name__}: {error}"}
+        configured_endpoint = self.endpoint or os.environ.get("CLU_SEARXNG_URL")
+        # Public instances are best-effort services: one can be rate-limited or
+        # temporarily unavailable. Keep explicit configuration deterministic;
+        # only rotate through known public instances for the built-in default.
+        endpoints = ([configured_endpoint.rstrip("/")] if configured_endpoint else [
+            "https://baresearch.org",
+            "https://anonsearch.win",
+            "https://searx.tiekoetter.com",
+        ])
+        errors = []
+        for endpoint in endpoints:
+            try:
+                parsed = urllib.parse.urlparse(endpoint)
+                if parsed.scheme != "https" or not parsed.hostname:
+                    raise ValueError("SearXNG endpoint must be an absolute HTTPS URL")
+                _validate_public_url(endpoint)
+                search_url = endpoint + "/search?" + urllib.parse.urlencode({"q": query.strip(), "format": "json", "language": "en"})
+                page = _get(search_url, self.timeout, 2_000_000, accept="application/json")
+                try:
+                    payload = json.loads(page.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValueError("SearXNG returned malformed JSON; the instance may block JSON format") from exc
+                if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+                    raise ValueError("SearXNG response is missing a results array")
+                results = []
+                for item in payload["results"]:
+                    if not isinstance(item, dict):
+                        continue
+                    title, url = item.get("title"), item.get("url")
+                    if not isinstance(title, str) or not isinstance(url, str):
+                        continue
+                    if not title.strip() or not url.startswith(("http://", "https://")):
+                        continue
+                    snippet = item.get("content", "")
+                    results.append({
+                        "title": html.unescape(title).strip()[:300],
+                        "url": url,
+                        "snippet": html.unescape(snippet).strip()[:self.max_chars] if isinstance(snippet, str) else "",
+                        "source": item.get("engine") if isinstance(item.get("engine"), str) else None,
+                    })
+                    if len(results) >= count:
+                        break
+                if not results:
+                    return {"status": "no_results", "query": query, "results": []}
+                return {"status": "ok", "query": query, "results": results}
+            except Exception as error:
+                errors.append(f"{endpoint}: {type(error).__name__}: {error}")
+        return {"status": "error", "error": "SearXNG search failed: " + " | ".join(errors)}
 
 
 class WebFetchTool:
@@ -116,73 +141,6 @@ class WebFetchTool:
             }
         except Exception as error:
             return {"status": "error", "error": f"web fetch failed: {type(error).__name__}: {error}"}
-
-
-class _BingResults(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.results: list[dict] = []
-        self._depth = 0
-        self._card_depth: int | None = None
-        self._card: dict | None = None
-        self._capture: str | None = None
-        self._capture_depth = 0
-        self._parts: list[str] = []
-
-    def handle_starttag(self, tag, attrs):
-        self._depth += 1
-        attrs = dict(attrs)
-        classes = attrs.get("class", "").split()
-        if tag == "li" and "b_algo" in classes:
-            self._card_depth = self._depth
-            self._card = {"title": "", "url": "", "snippet": ""}
-        if self._card is None:
-            return
-        if tag == "h2":
-            self._capture = "title"
-            self._capture_depth = self._depth
-            self._parts = []
-        elif tag == "a" and self._capture == "title":
-            # Search engines wrap results in redirect URLs; resolve wrappers
-            # rather than exposing an engine click-tracking URL.
-            href = attrs.get("href", "")
-            href = urllib.parse.unquote(html.unescape(href))
-            parsed = urllib.parse.urlparse(href)
-            if parsed.hostname and parsed.hostname.endswith("bing.com") and parsed.path.startswith("/ck/a"):
-                encoded = urllib.parse.parse_qs(parsed.query).get("u", [""])[0]
-                if encoded.startswith("a1"):
-                    import base64
-                    try:
-                        href = base64.urlsafe_b64decode(encoded[2:] + "==").decode("utf-8")
-                    except (ValueError, UnicodeDecodeError):
-                        href = ""
-            self._card["url"] = href
-        elif tag == "p" and "b_lineclamp2" in classes:
-            self._capture = "snippet"
-            self._capture_depth = self._depth
-            self._parts = []
-
-    def handle_endtag(self, tag):
-        if self._capture and self._capture_depth == self._depth:
-            value = html.unescape(" ".join(" ".join(self._parts).split()))
-            self._card[self._capture] = value
-            self._capture = None
-            self._parts = []
-        if self._card_depth == self._depth and self._card:
-            if self._card["title"] and self._card["url"].startswith(("http://", "https://")):
-                self.results.append(self._card)
-            self._card = None
-            self._card_depth = None
-            self._capture = None
-        self._depth = max(0, self._depth - 1)
-
-    def handle_data(self, data):
-        if self._capture:
-            self._parts.append(data)
-
-    def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
 
 
 class _TextExtractor(HTMLParser):
@@ -265,7 +223,7 @@ def _get(url: str, timeout: int, max_bytes: int, *, accept: str = "text/html,*/*
         final_url = response.geturl()
         _validate_public_url(final_url)
         content_type = response.headers.get_content_type()
-        if content_type not in {"text/html", "text/plain", "application/xhtml+xml"}:
+        if content_type not in {"text/html", "text/plain", "application/xhtml+xml", "application/json"}:
             raise ValueError(f"unsupported content type: {content_type}")
         body = response.read(max_bytes + 1)
         if len(body) > max_bytes:
