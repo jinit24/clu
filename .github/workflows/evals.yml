@@ -1,0 +1,39 @@
+name: Evals
+
+on:
+  workflow_dispatch:
+
+jobs:
+  golden-demo:
+    name: Golden suite (demo)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run golden suite with demo provider
+        env:
+          PYTHONPATH: src
+          OPENAI_API_KEY: unused-for-demo-provider
+        run: |
+          python -m clu.evals.golden_cli \
+            --suite evals/golden \
+            --run-dir evals/runs/golden-demo \
+            --model-provider demo \
+            --max-loops 1
+
+      - name: Upload summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-demo-summary
+          path: evals/runs/golden-demo/summary.json
