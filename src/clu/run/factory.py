@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 from clu.agents.base_agent import BaseAgent
 from clu.agents.subagent import SubagentTool
-from clu.prompts.research_agent import RESEARCH_AGENT_SYSTEM_PROMPT, WORKER_AGENT_SYSTEM_PROMPT
+from clu.prompts import BASE_AGENT_SYSTEM_PROMPT
+from clu.prompts.subagent import SUBAGENT_SYSTEM_PROMPT
 from clu.context.compactor import ContextCompactor
 from clu.context import Context, InMemoryContext
 from clu.dotenv import load_dotenv
 from clu.models import OpenAIModel
+from clu.perf import describe_model, enabled, recorder, time_tool, wrap_call
 from clu.tools import BashTool, ScheduleTool
 from clu.tools.web import WebFetchTool, WebSearchTool
 
@@ -28,9 +30,13 @@ def build_model(
     debug: bool = False,
 ):
     if model_provider == "demo":
-        return DemoModel()
-    load_dotenv()
-    return OpenAIModel(model=model, env_var=api_key_env_var, debug=debug)
+        model_instance = DemoModel()
+    else:
+        load_dotenv()
+        model_instance = OpenAIModel(model=model, env_var=api_key_env_var, debug=debug)
+    if not enabled():
+        return model_instance
+    return wrap_call(model_instance, recorder(), "model.call", describe_model)
 
 
 def build_agent(
@@ -48,8 +54,15 @@ def build_agent(
     _read_only: bool = False,
     tool_directory: str | None = None,
     context: Context | None = None,
+    checkpoint_store=None,
+    _worker: bool = False,
+    _session_path: str | None = None,
 ) -> BaseAgent:
-    tools = [BashTool(cwd=cwd, debug=debug, read_only=_read_only)]
+    session_path = _session_path
+    if session_path is None and context is not None:
+        found = getattr(context, "path", None)
+        session_path = str(found) if found else None
+    tools = [BashTool(cwd=cwd, debug=debug, read_only=_read_only, session_path=session_path)]
     if enable_web and not _read_only:
         tools.extend([WebSearchTool(), WebFetchTool()])
     if schedule_root is not None:
@@ -85,9 +98,11 @@ def build_agent(
                 schedule_root=None,
                 debug=debug,
                 enable_subagents=False,
+                _worker=True,
                 enable_web=enable_web,
                 _read_only=_read_only,
                 tool_directory=tool_directory,
+                _session_path=session_path,
             )
 
         tools.append(
@@ -105,8 +120,15 @@ def build_agent(
         max_cost=max_cost,
         compactor=ContextCompactor(model_instance),
         context=context if context is not None else InMemoryContext(),
-        **({"system_prompt": WORKER_AGENT_SYSTEM_PROMPT} if enable_subagents and agent_cls is BaseAgent else ({"system_prompt": RESEARCH_AGENT_SYSTEM_PROMPT} if _read_only and agent_cls is BaseAgent else {})),
+        **({"system_prompt": SUBAGENT_SYSTEM_PROMPT if _worker else BASE_AGENT_SYSTEM_PROMPT} if agent_cls is BaseAgent else {}),
         tool_directory=tool_directory or os.environ.get("CLU_TOOLS_DIR", "~/.clu/tools"),
     )
     agent.max_loop_count = max_loops
+    # Longer budgets get more harness hunt nudges; graph fill is not a stop bit.
+    agent.max_early_exit_nudges = max(3, min(24, max_loops // 8 or 3))
+    if checkpoint_store is not None:
+        agent.checkpoint_store = checkpoint_store
+    if enabled():
+        log = recorder()
+        agent.tool_registry.around_call = lambda name, args, fn, log=log: time_tool(log, name, args, fn)
     return agent

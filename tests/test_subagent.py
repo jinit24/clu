@@ -65,3 +65,16 @@ class ReadOnlyBashTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DirectorPromptTests(unittest.TestCase):
+    def test_factory_uses_base_prompt_for_director_and_worker_prompt_for_child(self):
+        import tempfile
+        from pathlib import Path
+        from clu.prompts import BASE_AGENT_SYSTEM_PROMPT
+        from clu.run.factory import build_agent
+        with tempfile.TemporaryDirectory() as directory:
+            director = build_agent("demo", "test", str(Path(directory)), 1.0, 2, schedule_root=None)
+            child = director.tools["subagent"].agent_factory()
+            self.assertEqual(director.system_prompt, BASE_AGENT_SYSTEM_PROMPT)
+            self.assertIn("bounded Clu worker", child.system_prompt)
+            self.assertIn("Treat worker reports as leads", director.system_prompt)
