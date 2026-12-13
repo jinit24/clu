@@ -1,0 +1,29 @@
+# Golden holdout tasks — score these after changing agent/prompt/suite.
+# Do not tune prompts against this list until a held-out re-score.
+# Dev set = all other tasks under evals/golden/.
+
+# Known weak-spot classes (contract, concurrency, sweeps, conflicts)
+34_cache_stampede_singleflight
+40_sweep_config_and_parser
+50_sweep_hard_mini_service
+62_json_lines_logger
+75_sweep_billing_service
+
+# Fresh siblings in the same classes (not used while drafting the fix)
+36_sweep_three_bugs
+48_protobuf_varint
+53_webhook_hmac_verify
+60_optimistic_lock
+72_idempotency_replay
+
+# Gap-class tasks 77–86 — baseline before further prompt tuning
+77_cli_flag_regression
+78_multihop_wiring
+79_catalog_case_preserve
+80_haystack_timeout_constant
+81_normalize_contract
+82_retry_side_effect
+83_ext_allowlist_casefold
+84_partial_sweep_store
+85_middleware_order
+86_export_alias_compat

@@ -34,12 +34,17 @@ class OffByOneModel:
 
 
 class GoldenEvalTest(unittest.TestCase):
-    def test_list_tasks_has_fifty(self):
+    def test_list_tasks_has_expected_count(self):
         tasks = list_tasks(SUITE)
-        self.assertEqual(len(tasks), 50)
         names = [task.name for task in tasks]
         self.assertEqual(names[0], "01_off_by_one_slice")
-        self.assertEqual(names[-1], "50_sweep_hard_mini_service")
+        self.assertIn("75_sweep_billing_service", names)
+        self.assertEqual(names[-1], "86_export_alias_compat")
+        # 01–75 + optional local 76 + gap tasks 77–86
+        self.assertGreaterEqual(len(tasks), 85)
+        self.assertIn("77_cli_flag_regression", names)
+        self.assertIn("80_haystack_timeout_constant", names)
+        self.assertIn("84_partial_sweep_store", names)
 
     def test_unfixed_fixtures_fail_verify(self):
         for task in list_tasks(SUITE):
@@ -69,7 +74,7 @@ class GoldenEvalTest(unittest.TestCase):
                 model_provider="demo",
                 max_loops=1,
             )
-            self.assertEqual(result["summary"]["total"], 50)
+            self.assertGreaterEqual(result["summary"]["total"], 85)
             self.assertTrue(Path(result["summary_path"]).exists())
 
 

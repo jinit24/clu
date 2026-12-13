@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Clu golden suite (50 SWE-style tasks, increasing difficulty)."""
+"""Build the Clu golden suite (SWE-style + real-world + gap-class tasks)."""
 
 from __future__ import annotations
 
@@ -805,8 +805,12 @@ if __name__ == "__main__":
     )
 
     from golden_tasks_21_50 import register as register_hard
+    from golden_tasks_51_75 import register as register_realworld
+    from golden_tasks_77_86 import register as register_gaps
 
     register_hard(task, VERIFY_PUBLIC, VERIFY_HIDDEN, VERIFY_NO_EDIT)
+    register_realworld(task, VERIFY_PUBLIC, VERIFY_HIDDEN, VERIFY_NO_EDIT)
+    register_gaps(task, VERIFY_PUBLIC, VERIFY_HIDDEN, VERIFY_NO_EDIT)
 
     readme = ROOT / "README.md"
     if readme.exists():
