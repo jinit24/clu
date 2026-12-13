@@ -34,12 +34,12 @@ class OffByOneModel:
 
 
 class GoldenEvalTest(unittest.TestCase):
-    def test_list_tasks_has_twenty(self):
+    def test_list_tasks_has_fifty(self):
         tasks = list_tasks(SUITE)
-        self.assertEqual(len(tasks), 20)
+        self.assertEqual(len(tasks), 50)
         names = [task.name for task in tasks]
         self.assertEqual(names[0], "01_off_by_one_slice")
-        self.assertEqual(names[-1], "20_sweep_mini_repo")
+        self.assertEqual(names[-1], "50_sweep_hard_mini_service")
 
     def test_unfixed_fixtures_fail_verify(self):
         for task in list_tasks(SUITE):
@@ -69,7 +69,7 @@ class GoldenEvalTest(unittest.TestCase):
                 model_provider="demo",
                 max_loops=1,
             )
-            self.assertEqual(result["summary"]["total"], 20)
+            self.assertEqual(result["summary"]["total"], 50)
             self.assertTrue(Path(result["summary_path"]).exists())
 
 
