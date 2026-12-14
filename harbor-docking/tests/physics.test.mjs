@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSimulation,setControls,advance,simulate,metrics,BERTH,BOAT,vec,mag,collidingObstacle,hullCorners,OBSTACLES} from '../physics.mjs';
+const near=(a,b,t)=>assert.ok(Math.abs(a-b)<=t,`${a} != ${b} within ${t}`);
+test('practice scenarios start safe, reproducibly, and inside the channel',()=>{for(const id of ['practice','crosswind','narrow']){const a=createSimulation(id),b=createSimulation(id);assert.deepEqual(a.position,b.position);assert.equal(a.status,'active');assert.equal(collidingObstacle(a),null);assert.ok(metrics(a).range>30);}});
+test('throttle clamps, consumes fuel and accelerates in vessel-forward direction',()=>{const s=createSimulation();setControls(s,{throttle:2});assert.equal(s.controls.throttle,1);const start=s.velocity.y;simulate(s,.5);assert.ok(s.velocity.y>start);assert.ok(s.fuel<80);});
+test('reverse thrust decelerates forward motion',()=>{const s=createSimulation();s.velocity=vec(0,1);setControls(s,{throttle:-1});simulate(s,1);assert.ok(s.velocity.y<1);});
+test('rudder changes heading only while moving through water; current displaces boat',()=>{const s=createSimulation('crosswind');setControls(s,{steer:1});simulate(s,2);assert.ok(s.heading>Math.PI/2);assert.ok(s.position.x!==-3);});
+test('safe docking requires position, speed, heading and low turn rate',()=>{const s=createSimulation();s.position={...BERTH};assert.equal(metrics(s).canDock,true);s.velocity=vec(.3,0);assert.equal(metrics(s).canDock,false);s.velocity=vec();s.position.x+=2;assert.equal(metrics(s).canDock,false);s.position={...BERTH};s.heading=0;assert.equal(metrics(s).canDock,false);});
+test('fixed-step physics produces same state for different frame partitions',()=>{const a=createSimulation(),b=createSimulation();setControls(a,{throttle:.5,steer:.3});setControls(b,{throttle:.5,steer:.3});advance(a,.4);for(let i=0;i<8;i++)advance(b,.05);near(a.position.x,b.position.x,1e-12);near(a.position.y,b.position.y,1e-12);near(a.heading,b.heading,1e-12);});
+test('swept hull collides with pier and rotated hull collision geometry',()=>{const s=createSimulation();s.position=vec(-3,-10);assert.equal(collidingObstacle(s),'west pier');s.position=vec(0,0);assert.equal(collidingObstacle(s),'end of pier');});
+test('boat at berth with safe speed transitions into docked state',()=>{const s=createSimulation();s.position={...BERTH};s.velocity=vec();setControls(s);simulate(s,.1);assert.equal(s.status,'docked');});
+test('advance rejects invalid elapsed times',()=>{const s=createSimulation();assert.throws(()=>advance(s,-1),/finite/);assert.throws(()=>advance(s,NaN),/finite/)});
