@@ -5,7 +5,7 @@ import unittest
 
 from clu.agents.base_agent import BaseAgent
 from clu.agents.subagent import SubagentTool
-from clu.run.display import PlainDisplay, TerminalDisplay, attach_display
+from clu.run.display import PlainDisplay, TerminalDisplay, attach_display, render_rich_text
 from clu.tools.bash import BashTool
 
 
@@ -54,14 +54,32 @@ class TerminalDisplayTest(unittest.TestCase):
     def test_collapsed_view_hides_tool_output_and_marks_the_final_answer(self):
         text = self._run(expand=False, color=True)
 
-        self.assertIn("Need the file list", text)
+        self.assertNotIn("Reasoning summary: Need the file list", text)
         self.assertIn("ls", text)
         self.assertNotIn("SECRET_OUTPUT", text)
         self.assertIn("two files", text)
         self.assertIn("\033[1;32mfinal\033[0m", text)
         self.assertLess(text.index("ls"), text.index("final"))
         self.assertIn("now  $0  thinking", text)
-        self.assertIn("now  $0  bash  ls", text)
+
+    def test_normal_view_hides_routine_tool_and_reasoning_chatter(self):
+        text = self._run(expand=False)
+        self.assertNotIn("Reasoning summary", text)
+        self.assertNotIn("Completed bash", text)
+        self.assertIn("two files", text)
+
+    def test_quiet_view_shows_only_the_answer(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, verbosity="quiet")
+        display.on_activity("thinking")
+        display.on_tool_call({"name": "bash", "args": {"command": "ls"}})
+        display.on_tool("bash", {}, {"stdout": "noise", "exit_code": 0})
+        display.finish({"result": {"role": "assistant", "content": "done"}, "cost_usd": 0, "loops": 1, "tool_calls": []})
+        self.assertEqual(stream.getvalue(), "done\n")
+
+    def test_invalid_verbosity_is_rejected(self):
+        with self.assertRaises(ValueError):
+            TerminalDisplay(io.StringIO(), verbosity="noisy")
 
     def test_expand_shows_tool_output_and_context(self):
         text = self._run(expand=True)
@@ -226,7 +244,8 @@ class TerminalDisplayTest(unittest.TestCase):
 
         text = stream.getvalue()
         self.assertIn("│ hello-live", text)
-        self.assertLess(text.index("│ hello-live"), text.index("chars"))
+        self.assertIn("after bash", text)
+        self.assertLess(text.index("│ hello-live"), text.index("after bash"))
 
     def test_slow_tool_prints_still_running(self):
         stream = io.StringIO()
@@ -312,3 +331,102 @@ class TerminalDisplayTest(unittest.TestCase):
         text = stream.getvalue()
         self.assertIn("│ from-child", text)
         self.assertIn("printf 'from-child", text)
+
+    def test_final_answer_is_not_repeated_and_unknown_cost_is_not_zero(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.on_model_message({"role": "assistant", "extra": {"usage": {"input_tokens": 12, "output_tokens": 4, "input_tokens_details": {"cached_tokens": 7}}}})
+        display.finish({"result": {"role": "assistant", "content": "# Done\n- yes"}, "loops": 1})
+        text = stream.getvalue()
+        self.assertEqual(text.count("final"), 1)
+        self.assertIn("cost n/a", text)
+        self.assertIn("12 in / 4 out tokens", text)
+        self.assertIn("DONE", text)
+        self.assertIn("- yes", text)
+        self.assertNotIn("cached_tokens", text)
+
+    def test_interactive_turn_answers_and_close_have_distinct_labels(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.on_turn_result({"role": "assistant", "content": "first"}, cost_usd=0.2, loops=1, tool_calls=[])
+        display.finish_session({"resume_command": "clu continue"})
+        text = stream.getvalue()
+        self.assertEqual(text.count("turn answer"), 1)
+        self.assertEqual(text.count("final"), 0)
+        self.assertIn("session to date", text)
+        self.assertIn("Session closed", text)
+        self.assertIn("Continue with: clu continue", text)
+
+    def test_labeled_mermaid_and_embedded_diagram(self):
+        from clu.run.display import render_rich_text
+        text = render_rich_text("```mermaid\nflowchart LR\n A[Input] --> B[Output]\n```", color=False)
+        self.assertIn("Input --> Output", text)
+        mixed = render_rich_text("Flow:\n```mermaid\nflowchart TD\n A --> B\n```\nDone", color=False)
+        self.assertIn("diagram", mixed)
+        self.assertIn("Done", mixed)
+
+    def test_image_fallback_is_plain_text_and_safe(self):
+        from clu.run.display import render_rich_text
+        text = render_rich_text("Look at ./chart.png", color=False)
+        self.assertIn("chart.png [image reference; not previewed in this terminal]", text)
+        self.assertNotIn("\x1b", text)
+
+    def test_narrow_table_stays_within_width_and_truncates(self):
+        from clu.run.display import render_rich_text
+        text = render_rich_text("| First | Second |\n| --- | --- |\n| a-very-long-value | another-very-long-value |", color=False, width=24)
+        self.assertIn("…", text)
+        self.assertTrue(all(len(line) <= 24 for line in text.splitlines()))
+
+
+class TerminalUXRegressionTest(unittest.TestCase):
+    def test_cost_usage_and_unknown_cost_are_truthful(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.on_model_message({"extra": {"usage": {"input_tokens": 12, "output_tokens": 4, "input_tokens_details": {"cached_tokens": 3}}}})
+        display.finish({"result": {"content": "# Done\n- yes"}, "loops": 1})
+        text = stream.getvalue()
+        self.assertIn("cost n/a", text)
+        self.assertIn("12 in / 4 out tokens", text)
+        self.assertIn("DONE", text)
+        self.assertNotIn("cached_tokens", text)
+        self.assertEqual(text.count("final"), 1)
+
+    def test_mermaid_keeps_labeled_nodes_and_embedded_prose(self):
+        text = render_rich_text("Flow:\n```mermaid\nflowchart LR\nA[Input] --> B[Output]\n```\nDone", color=False)
+        self.assertIn("Input --> Output", text)
+        self.assertIn("Flow:", text)
+        self.assertIn("Done", text)
+
+    def test_images_get_safe_reference_not_terminal_escape(self):
+        text = render_rich_text("See ./chart.png", color=False)
+        self.assertIn("chart.png", text)
+        self.assertIn("not previewed", text)
+        self.assertNotIn("\x1b", text)
+
+    def test_narrow_table_is_bounded(self):
+        text = render_rich_text("| First | Second |\n| --- | --- |\n| long-value-one | long-value-two |", color=False, width=24)
+        self.assertTrue(all(len(line) <= 24 for line in text.splitlines()))
+        self.assertIn("…", text)
+
+    def test_interactive_turn_does_not_use_final_run_heading(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.on_turn_result({"content": "answer"}, cost_usd=0.2, loops=1, tool_calls=[])
+        display.finish_session({"resume_command": "clu continue"})
+        text = stream.getvalue()
+        self.assertEqual(text.count("turn answer"), 1)
+        self.assertNotIn("final", text)
+        self.assertIn("session to date", text)
+        self.assertIn("Continue with: clu continue", text)
+
+    def test_ascii_only_stream_uses_ascii_prompt_and_progress(self):
+        class AsciiStream(io.StringIO):
+            encoding = "ascii"
+        stream = AsciiStream()
+        display = TerminalDisplay(stream, color=False)
+        display.on_tool_call({"name": "search", "args": {"query": "hello"}})
+        display.prompt_steer()
+        text = stream.getvalue()
+        text.encode("ascii")
+        self.assertIn("-> search", text)
+        self.assertTrue(text.endswith("steer > "))

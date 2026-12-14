@@ -39,7 +39,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Keep the session open until /exit or end of input. --max-loops does not apply. Lines typed during a tool call are added before the next model call.",
     )
-    parser.add_argument("--display", choices=["plain", "terminal"], default="terminal")
+    parser.add_argument("--display", choices=["plain", "terminal"], default="terminal", help="Output format (plain is JSON for scripts)")
+    parser.add_argument("--verbosity", choices=["quiet", "normal", "verbose"], default="normal", help="Terminal output detail; default hides routine chatter")
     parser.add_argument(
         "--expand",
         action="store_true",
@@ -48,11 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_display(name: str, expand: bool, stream=None):
+def build_display(name: str, expand: bool, stream=None, verbosity: str = "normal"):
     stream = stream or sys.stdout
     if name == "plain":
         return PlainDisplay(stream)
-    return TerminalDisplay(stream, expand=expand)
+    return TerminalDisplay(stream, expand=expand, verbosity=verbosity)
 
 
 def run_task_command(args, display) -> dict:
@@ -199,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\nResume a saved conversation: clu --resume-session [search text]")
         return 0
     args = parser.parse_args(argv)
-    display = build_display(args.display, args.expand)
+    display = build_display(args.display, args.expand, verbosity=args.verbosity)
     payload = run_task_command(args, display)
     turns_shown = payload.pop("turns_shown", False)
     if args.display == "terminal" and args.interactive and turns_shown:

@@ -1,171 +1,309 @@
 from __future__ import annotations
 
+"""Terminal and machine-readable presentations for a Clu run.
+
+The terminal view is intentionally a transcript, not a full-screen TUI: output
+is stable in terminals, logs, and copy/paste. Intermediate activity is brief;
+the final answer is visibly separated and printed exactly once per run/turn.
+"""
+
 import json
+import os
 import re
+import shutil
+import textwrap
 import threading
+import time
+from pathlib import Path
 from typing import TextIO
 
 
 class PlainDisplay:
-    """Print the run payload as JSON. Does not wrap the agent."""
+    """Print a run payload as JSON. Does not wrap the agent."""
 
     def __init__(self, stream: TextIO):
         self.stream = stream
 
-    def on_context(self, messages: list[dict]) -> None:
-        return None
+    def on_context(self, messages: list[dict]) -> None: pass
+    def on_model_message(self, message: dict) -> None: pass
+    def on_tool(self, name: str, args: dict, content: dict) -> None: pass
+    def on_tool_call(self, tool_call: dict) -> None: pass
+    def on_tool_output(self, stream_name: str, line: str) -> None: pass
+    def on_status(self, text: str) -> None: pass
+    def on_activity(self, activity: str) -> None: pass
+    def begin_tool(self) -> None: pass
+    def prompt_steer(self) -> None: pass
 
-    def on_model_message(self, message: dict) -> None:
-        return None
-
-    def on_tool(self, name: str, args: dict, content: dict) -> None:
-        return None
-
-    def on_tool_call(self, tool_call: dict) -> None:
-        return None
-
-    def on_tool_output(self, stream_name: str, line: str) -> None:
-        return None
-
-    def on_status(self, text: str) -> None:
-        return None
-
-    def begin_tool(self) -> None:
-        return None
+    def on_turn_result(self, result: dict, *, cost_usd: float, loops: int, tool_calls: list) -> None: pass
+    def finish_session(self, payload: dict) -> None: pass
 
     def finish(self, payload: dict) -> None:
-        self.stream.write(json.dumps(payload, indent=2) + "\n")
+        self.stream.write(json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n")
         self.stream.flush()
 
 
 class TerminalDisplay:
-    """Collapsed transcript with a colored final answer.
+    """Readable live transcript with a distinct final answer and usage footer."""
 
-    ``expand`` prints the context and full tool bodies. Collapsed steps stay
-    one line, and command output is streamed while a tool runs so a long
-    call does not look frozen.
-    """
-
-    def __init__(self, stream: TextIO, expand: bool = False, color: bool | None = None):
+    def __init__(self, stream: TextIO, expand: bool = False, color: bool | None = None, verbosity: str = "normal"):
+        if verbosity not in {"quiet", "normal", "verbose"}:
+            raise ValueError("verbosity must be quiet, normal, or verbose")
         self.stream = stream
         self.expand = expand
-        self.color = stream.isatty() if color is None else color
-        self.cost_usd = 0.0
+        self.verbosity = verbosity
+        is_tty = bool(getattr(stream, "isatty", lambda: False)())
+        self.color = (is_tty and "NO_COLOR" not in os.environ) if color is None else color
+        try:
+            encoding = getattr(stream, "encoding", None) or "utf-8"
+            "▸ … · ─".encode(encoding)
+            self.unicode = True
+        except (UnicodeEncodeError, LookupError):
+            self.unicode = False
         self.pulse_seconds = 3.0
-        self._write_lock = threading.Lock()
+        self.cost_usd = 0.0
+        self.cost_known = False
+        self.usage: dict[str, int] = {}
+        self.model_name = ""
+        self._lock = threading.Lock()
         self._pending_calls: set[tuple] = set()
         self._live_lines = 0
+        self._last_call = ""
+        self._turn_number = 0
+        self._context_count = 0
+        self._tool_count = 0
+        self._started = time.monotonic()
 
     def on_activity(self, activity: str) -> None:
+        if self.verbosity == "quiet":
+            return
         if activity == "thinking":
             self._pending_calls.clear()
-        self._write(self._dim(f"now  {self._money()}  {activity}"))
+            self._turn_number += 1
+            state = f"now  {self._progress_cost()}  thinking"
+            if self._last_call:
+                state += f" · after {self._last_call}"
+            self._write(self._dim(state))
+        else:
+            self._write(self._dim(f"now  {self._money()}  {activity}"))
 
     def on_status(self, text: str) -> None:
-        line = _one_line(text)
+        if self.verbosity == "quiet":
+            return
+        line = _one_line(str(text), 120)
         if line:
-            self._write(self._dim(f"· {line}"))
+            self._write(self._dim(f"  · {line}"))
 
     def on_tool_call(self, tool_call: dict) -> None:
-        """Print a tool call as soon as it is known, before it finishes."""
+        if self.verbosity == "quiet":
+            return
         if not isinstance(tool_call, dict):
             return
-        name = tool_call.get("name") or "tool"
+        name = str(tool_call.get("name") or "tool")
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
         preview = _args_preview(args)
         call_id = tool_call.get("call_id")
         key = (call_id, name, preview)
-        if call_id and key in self._pending_calls:
+        if key in self._pending_calls:
             return
-        if call_id:
-            self._pending_calls.add(key)
-        label = f"▸ {name}"
+        self._pending_calls.add(key)
+        self._tool_count += 1
+        self._last_call = f"{name}  {preview}".rstrip()
+        label = f"  {'▸' if self.unicode else '->'} {name}"
         if preview:
-            label += f"  {preview}"
+            label += f"  {_one_line(preview, max(20, self._width() - len(name) - 8))}"
         self._write(self._dim(label))
 
     def begin_tool(self) -> None:
         self._live_lines = 0
 
     def on_tool_output(self, stream_name: str, line: str) -> None:
-        text = line.rstrip("\n")
-        if not text:
+        if self.verbosity == "quiet" or not line.strip():
             return
         self._live_lines += 1
-        if not self.expand and self._live_lines > 12 and self._live_lines % 20 != 0:
+        if self.verbosity == "verbose" and not self.expand:
+            if self._live_lines == 1 or self._live_lines % 25 == 0:
+                self._write(self._dim(f"    output streaming ({self._live_lines} lines)"))
             return
-        mark = "│" if stream_name == "stdout" else "│ stderr"
-        suffix = ""
-        if not self.expand and self._live_lines > 12:
-            suffix = f"  ({self._live_lines} lines)"
-        self._write(self._dim(f"{mark} {_one_line(text, 120)}{suffix}"))
+        if self.expand or self._live_lines == 1:
+            prefix = ("|" if stream_name == "stdout" else "| stderr") if self.expand else ("│" if self.unicode else "|")
+            self._write(self._dim(f"    {prefix} {_one_line(line.rstrip(), max(20, self._width() - 16))}"))
 
     def prompt_steer(self) -> None:
-        """Cost so far, then an input line for the next steer."""
-        self._write(self._dim(f"{self._money()}  waiting"))
-        self.stream.write("steer › ")
+        if self.cost_usd:
+            self.cost_known = True
+        if self.verbosity != "quiet":
+            self._write(self._dim(f"{self._money()}  ·  enter a message (/help for commands)"))
+        self.stream.write("steer › " if self.unicode else "steer > ")
         self.stream.flush()
 
     def on_context(self, messages: list[dict]) -> None:
-        self._write(self._dim(f"context  {len(messages)} messages"))
+        if self.verbosity == "quiet" and not self.expand:
+            return
+        self._context_count = len(messages)
+        self._write(self._dim(f"  Context sent: {len(messages)} messages"))
         if self.expand:
-            self._write(json.dumps(messages, indent=2))
+            safe = [
+                {k: message[k] for k in ("role", "name", "content") if k in message}
+                for message in messages if isinstance(message, dict)
+            ]
+            self._write(self._dim(json.dumps(safe, indent=2, ensure_ascii=False, default=str)))
 
     def on_model_message(self, message: dict) -> None:
-        for tool_call in message.get("tool_calls") or []:
-            if isinstance(tool_call, dict):
-                self.on_tool_call(tool_call)
-        evidence = message.get("evidence") or ""
-        if not evidence:
-            return
-        if self.expand:
-            self._write(self._dim("· thinking"))
-            self._write(evidence)
-            return
-        self._write(self._dim("· thinking  " + _one_line(evidence)))
+        extra = message.get("extra") if isinstance(message.get("extra"), dict) else {}
+        cost = extra.get("cost_usd")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+            self.cost_usd = max(self.cost_usd, float(cost))
+            self.cost_known = True
+        usage = extra.get("usage")
+        if isinstance(usage, dict):
+            # Sum only canonical totals; details are nested/overlapping by provider.
+            for key in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens"):
+                value = usage.get(key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    self.usage[key] = self.usage.get(key, 0) + value
+        self.model_name = str(extra.get("model") or self.model_name)
+        evidence = message.get("evidence")
+        if isinstance(evidence, str) and evidence.strip():
+            if self.verbosity == "verbose":
+                self._write(self._dim("  Reasoning summary: " + (_one_line(evidence, 180) if not self.expand else evidence)))
 
     def on_tool(self, name: str, args: dict, content: dict) -> None:
-        command = args.get("command", "") if isinstance(args, dict) else ""
         stdout = content.get("stdout") if isinstance(content, dict) else None
+        if self.verbosity == "quiet" and not (isinstance(content, dict) and (content.get("exit_code") not in (None, 0) or content.get("stderr"))):
+            return
         if isinstance(stdout, str) and _is_presentation(stdout):
-            self._write(self._dim(f"▸ {name}  {command}"))
-            self._write(render_rich_text(stdout, color=self.color))
+            self._write(self._dim(f"  Result · {name}"))
+            rendered = _render_markdown(stdout, color=self.color, width=self._width())
+            if not self.expand and len(rendered.splitlines()) > 16:
+                self._write("\n".join(rendered.splitlines()[:16]) + "\n  … truncated; use --expand for full output")
+            else:
+                self._write(rendered)
             return
         if self.expand:
-            self._write(self._dim(f"▸ {name}  {command}"))
-            self._write(json.dumps(content, indent=2))
+            self._write(self._dim(f"  Result · {name}"))
+            self._write(json.dumps(content, indent=2, ensure_ascii=False, default=str))
             return
-        size = len(json.dumps(content))
-        self._write(self._dim(f"▸ {name}  {command}  {size} chars"))
+        summary = ""
+        if isinstance(content, dict):
+            if content.get("exit_code") not in (None, 0):
+                summary = f"exit code {content['exit_code']}"
+            elif content.get("stderr"):
+                summary = "stderr: " + _one_line(str(content["stderr"]), 100)
+        size = len(json.dumps(content, ensure_ascii=False, default=str))
+        suffix = f" · {summary}" if summary else ""
+        if summary and self.verbosity != "quiet":
+            self._write(self._dim(f"  Completed {name}{suffix}"))
+        elif self.verbosity == "verbose":
+            self._write(self._dim(f"  Completed {name} · {size} chars"))
+
+    def on_turn_result(self, result: dict, *, cost_usd: float, loops: int, tool_calls: list) -> None:
+        """Render an interactive answer and label cumulative metrics clearly."""
+        if self.verbosity != "quiet":
+            self._write("\nturn answer")
+        content = result.get("content", "") if isinstance(result, dict) else str(result)
+        self._write(_render_markdown(str(content), color=self.color, width=self._width()))
+        if self.verbosity != "quiet":
+            self._write(self._dim(self._summary({"cost_usd": cost_usd, "loops": loops, "tool_calls": tool_calls}) + "  · session to date"))
+
+    def finish_session(self, payload: dict) -> None:
+        if self.verbosity == "quiet":
+            return
+        self._write("\nSession closed")
+        resume = payload.get("resume_command")
+        if isinstance(resume, str) and resume and self.verbosity != "quiet":
+            self._write(self._dim(f"Continue with: {resume}"))
 
     def finish(self, payload: dict) -> None:
         result = payload.get("result") or {}
+        if not isinstance(result, dict):
+            result = {"role": "assistant", "content": str(result)}
         content = result.get("content", "")
         if not isinstance(content, str):
-            content = json.dumps(content, indent=2)
+            content = json.dumps(content, indent=2, ensure_ascii=False, default=str)
         else:
-            content = render_rich_text(content, color=self.color)
-        self._write(self._final_label())
-        self._write(content)
-        self._write(self._dim(f"{payload.get('loops', 0)} loops  ${payload.get('cost_usd', 0)}"))
+            content = _render_markdown(content, color=self.color, width=self._width())
+        attachments = result.get("images") or result.get("attachments") or []
+        if isinstance(attachments, list):
+            image_lines = []
+            for image in attachments:
+                if isinstance(image, str):
+                    image_lines.append(f"[image: {_image_fallback(image)}]")
+                elif isinstance(image, dict):
+                    ref = image.get("path") or image.get("url") or image.get("name")
+                    if ref:
+                        image_lines.append(f"[{image.get('mime_type', 'image')}: {_image_fallback(str(ref))}]")
+            if image_lines:
+                content = (content + "\n" if content else "") + "\n".join(image_lines)
+        final = "stopped" if result.get("role") == "exit" else "final"
+        if self.verbosity != "quiet":
+            self._write("\n" + (self._green(final) if final == "final" else final))
+        if content.strip():
+            self._write(content.rstrip())
+        if self.verbosity != "quiet":
+            self._write(self._dim(self._summary(payload)))
+        resume = payload.get("resume_command")
+        if isinstance(resume, str) and resume and self.verbosity != "quiet":
+            self._write(self._dim(f"Continue with: {resume}"))
 
-    def _final_label(self) -> str:
-        if not self.color:
-            return "final"
-        return "\033[1;32mfinal\033[0m"
+    def _summary(self, payload: dict) -> str:
+        cost = payload.get("cost_usd")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+            cost_text = f"${float(cost):.4f}".rstrip("0").rstrip(".")
+        elif self.cost_known:
+            cost_text = self._money()
+        else:
+            cost_text = "cost n/a"
+        loops = payload.get("loops")
+        tools = payload.get("tool_calls")
+        tool_count = len(tools) if isinstance(tools, list) else self._tool_count
+        parts = []
+        if loops is not None:
+            parts.append(f"{loops} model calls")
+        parts.extend((f"{tool_count} tools", cost_text))
+        input_tokens = self.usage.get("input_tokens", self.usage.get("prompt_tokens"))
+        output_tokens = self.usage.get("output_tokens", self.usage.get("completion_tokens"))
+        if input_tokens is not None or output_tokens is not None:
+            parts.append(f"{input_tokens or 0} in / {output_tokens or 0} out tokens")
+        model = payload.get("model") or self.model_name
+        if model:
+            parts.append(str(model))
+        parts.append(f"{time.monotonic() - self._started:.1f}s")
+        return "  ·  ".join(parts)
+
+    def _width(self) -> int:
+        try:
+            fd = self.stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None
+        try:
+            return max(1, min(160, shutil.get_terminal_size((100, 24), fd=fd).columns))
+        except Exception:
+            return 100
 
     def _money(self) -> str:
-        if not self.cost_usd:
-            return "$0"
-        return f"${self.cost_usd:.4f}".rstrip("0").rstrip(".")
+        if self.cost_known or self.cost_usd:
+            return f"${self.cost_usd:.4f}".rstrip("0").rstrip(".")
+        return "cost n/a"
+
+    def _progress_cost(self) -> str:
+        # Before a model has returned usage, the display tracks the historical
+        # CLI convention of an unpriced run as $0; the footer reports n/a.
+        return self._money() if self.cost_known else "$0"
+
+    def _green(self, text: str) -> str:
+        return f"\033[1;32m{text}\033[0m" if self.color else text
 
     def _dim(self, text: str) -> str:
-        if not self.color:
-            return text
-        return f"\033[2m{text}\033[0m"
+        return f"\033[2m{text}\033[0m" if self.color else text
 
     def _write(self, text: str) -> None:
-        with self._write_lock:
+        if not self.unicode:
+            try:
+                encoding = getattr(self.stream, "encoding", None) or "ascii"
+                text = text.encode(encoding, errors="replace").decode(encoding)
+            except LookupError:
+                text = text.encode("ascii", errors="replace").decode("ascii")
+        with self._lock:
             self.stream.write(text + "\n")
             self.stream.flush()
 
@@ -176,17 +314,14 @@ class _DisplayModel:
         self._display = display
 
     def call(self, messages, **kwargs):
-        self._display.on_activity("thinking")
-        self._display.on_context(messages)
         kwargs = dict(kwargs)
         kwargs["on_tool_call"] = self._display.on_tool_call
         kwargs["on_status"] = self._display.on_status
-        message = _pulse(self._display, "thinking", lambda: self._model.call(messages, **kwargs))
-        cost = (message.get("extra") or {}).get("cost_usd")
-        if isinstance(cost, (int, float)):
-            self._display.cost_usd += cost
-        self._display.on_model_message(message)
-        return message
+        self._display.on_activity("thinking")
+        self._display.on_context(messages)
+        return_message = _pulse(self._display, "waiting for model", lambda: self._model.call(messages, **kwargs))
+        self._display.on_model_message(return_message)
+        return return_message
 
 
 class _DisplayTool:
@@ -199,14 +334,13 @@ class _DisplayTool:
 
     def call(self, args):
         preview = _args_preview(args) if isinstance(args, dict) else ""
-        if isinstance(args, dict) and isinstance(args.get("command"), str):
-            preview = args["command"]
         self._display.on_activity(f"{self.name}  {preview}".rstrip())
+        self._display.on_tool_call({"name": self.name, "args": args if isinstance(args, dict) else {}})
         self._display.begin_tool()
         previous = getattr(self._tool, "on_output", None)
         self._tool.on_output = self._display.on_tool_output
         try:
-            content = _pulse(self._display, "still running", lambda: self._tool.call(args))
+            content = _pulse(self._display, "tool still running", lambda: self._tool.call(args))
         finally:
             self._tool.on_output = previous
         self._display.on_tool(self.name, args, content)
@@ -214,24 +348,23 @@ class _DisplayTool:
 
 
 def _pulse(display: TerminalDisplay, status: str, action):
-    """Keep the transcript moving while a model or tool call blocks."""
     stop = threading.Event()
 
     def beat() -> None:
         while not stop.wait(display.pulse_seconds):
             display.on_status(status)
 
-    beater = threading.Thread(target=beat, daemon=True)
-    beater.start()
+    worker = threading.Thread(target=beat, daemon=True)
+    worker.start()
     try:
         return action()
     finally:
         stop.set()
-        beater.join(timeout=0.2)
+        worker.join(timeout=0.2)
 
 
 def attach_display(agent, display):
-    """Wrap the model and tools for a terminal display. Plain display is a no-op."""
+    """Wrap model/tools for live display; leave agent behavior untouched in JSON mode."""
     if isinstance(display, PlainDisplay):
         return agent
     agent.model = _DisplayModel(agent.model, display)
@@ -249,51 +382,132 @@ def attach_display(agent, display):
     return agent
 
 
-_FENCE = re.compile(r"```(mermaid|diff)\n(.*?)```", re.DOTALL)
+_FENCE = re.compile(r"```([\w+-]*)\n(.*?)```", re.DOTALL)
 
 
-def render_rich_text(text: str, *, color: bool) -> str:
-    """Render diffs, markdown tables, and mermaid fences in model or tool text."""
+def render_rich_text(text: str, *, color: bool, width: int = 100) -> str:
+    """Render diff, table and Mermaid text while preserving ordinary Markdown."""
     stripped = text.strip("\n")
     if _is_unified_diff(stripped):
         return _render_diff(stripped, color=color)
     if _is_markdown_table(stripped):
-        return _render_table(stripped)
+        return _render_table(stripped, width=width)
     if "```" not in text:
-        return text
-    parts = []
+        graph = _render_graph(text, width)
+        return _render_images(graph if graph is not None else text)
+    output: list[str] = []
     last = 0
     for match in _FENCE.finditer(text):
-        parts.append(text[last : match.start()])
-        kind, body = match.group(1), match.group(2).strip("\n")
+        output.append(text[last:match.start()])
+        kind, body = match.group(1).lower(), match.group(2).strip("\n")
         if kind == "mermaid":
-            parts.append("diagram\n" + body)
+            graph = _render_graph(body, width)
+            output.append(graph if graph is not None else "Diagram (Mermaid source):\n" + body)
+        elif kind == "diff":
+            output.append(_render_diff(body, color=color))
+        elif kind in {"", "text", "txt", "plaintext"}:
+            output.append("\n".join("    " + line for line in body.splitlines()))
         else:
-            parts.append(_render_diff(body, color=color))
+            output.append(f"Code ({kind}):\n" + "\n".join("    " + line for line in body.splitlines()))
         last = match.end()
-    parts.append(text[last:])
-    return "".join(parts)
+    output.append(text[last:])
+    return _render_images("".join(output))
+
+
+def _render_markdown(text: str, *, color: bool, width: int) -> str:
+    text = render_rich_text(text, color=color, width=width)
+    lines = text.splitlines()
+    rendered: list[str] = []
+    in_code = False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            rendered.append("    " + line)
+        elif line.startswith("### "):
+            rendered.append(line[4:].upper())
+        elif line.startswith("## "):
+            rendered.append("\n" + line[3:].upper())
+        elif line.startswith("# "):
+            rendered.append("\n" + line[2:].upper())
+        elif re.match(r"^\s*[-*]\s+", line):
+            rendered.append(re.sub(r"^(\s*)[-*]\s+", r"\1- ", line))
+        else:
+            rendered.extend(textwrap.wrap(line, width=max(20, width), replace_whitespace=False) if len(line) > width else [line])
+    return "\n".join(rendered)
+
+
+def _render_images(text: str) -> str:
+    """Use a safe textual file reference where this TTY cannot show an image."""
+    image_re = re.compile(r"(?<![\w])([^\s<>\"']+\.(?:png|jpe?g|gif|webp|bmp|svg))(?![\w])", re.I)
+    def replace(match):
+        path = match.group(1).rstrip(".,;:")
+        return _image_fallback(path)
+    return image_re.sub(replace, text)
+
+
+def _image_fallback(reference: str) -> str:
+    path = Path(reference).expanduser()
+    if path.is_file():
+        return f"{reference} [image file; open externally]"
+    return f"{reference} [image reference; not previewed in this terminal]"
+
+
+def _render_graph(text: str, width: int = 100) -> str | None:
+    """Render simple Mermaid flowchart edges with labels; preserve unknown source."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines or not re.match(r"^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\b", lines[0], re.I):
+        return None
+    direction = lines[0].split()[-1].upper()
+    node_re = re.compile(r"^([\w.-]+)(?:\[([^]]*)\]|\(([^)]*)\)|\{([^}]*)\})")
+    edge_re = re.compile(r"^([\w.-]+)(?:\[([^]]*)\]|\(([^)]*)\)|\{([^}]*)\})?\s*(?:-->|---|==>|-\.->|--)\s*(?:\|([^|]*)\|\s*)?([\w.-]+)(?:\[([^]]*)\]|\(([^)]*)\)|\{([^}]*)\})?")
+    labels: dict[str, str] = {}
+    for line in lines[1:]:
+        node = node_re.match(line)
+        if node:
+            labels[node.group(1)] = next((v for v in node.groups()[1:] if v), node.group(1))
+    edges = []
+    for line in lines[1:]:
+        match = edge_re.match(line)
+        if not match:
+            continue
+        source = next((v for v in match.groups()[1:4] if v), labels.get(match.group(1), match.group(1)))
+        edge_label = match.group(5)
+        target_id = match.group(6)
+        target = next((v for v in match.groups()[6:9] if v), labels.get(target_id, target_id))
+        edges.append((source, edge_label, target))
+    if not edges:
+        return "Diagram (Mermaid source; unsupported syntax):\n" + text
+    rendered = ["diagram · " + ("left to right" if direction in {"LR", "RL"} else "top to bottom") + ":"]
+    for source, edge_label, target in edges:
+        line = f"  {source} --{edge_label}--> {target}" if edge_label else f"  {source} --> {target}"
+        rendered.append(_truncate(line, width))
+    return "\n".join(rendered)
 
 
 def _is_presentation(text: str) -> bool:
     stripped = text.strip("\n")
-    return _is_unified_diff(stripped) or _is_markdown_table(stripped) or "```mermaid" in text or "```diff" in text
+    return (
+        _is_unified_diff(stripped)
+        or _is_markdown_table(stripped)
+        or "```" in text
+        or bool(re.search(r"(?im)^\s*(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\b", text))
+    )
 
 
 def _is_unified_diff(text: str) -> bool:
     lines = text.splitlines()
-    has_header = any(line.startswith("diff --git ") or line.startswith("--- ") for line in lines)
-    has_hunk = any(line.startswith("@@") or line.startswith("+++ ") for line in lines)
+    has_header = any(line.startswith(("diff --git ", "--- ")) for line in lines)
+    has_hunk = any(line.startswith(("@@", "+++ ")) for line in lines)
     return has_header and has_hunk
 
 
 def _is_markdown_table(text: str) -> bool:
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if len(lines) < 2:
+    rows = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(rows) < 2 or not all(line.startswith("|") and line.endswith("|") for line in rows):
         return False
-    if not all(line.startswith("|") and line.endswith("|") for line in lines):
-        return False
-    return any(_is_table_separator(line) for line in lines)
+    return any(_is_table_separator(line) for line in rows)
 
 
 def _is_table_separator(line: str) -> bool:
@@ -301,62 +515,70 @@ def _is_table_separator(line: str) -> bool:
     return bool(cells) and all(cell and set(cell) <= set("-:") for cell in cells)
 
 
-def _render_diff(text: str, *, color: bool) -> str:
-    rendered = []
-    for line in text.splitlines():
-        if line.startswith("+") and not line.startswith("+++"):
-            rendered.append(_ansi(line, "32", color))
-        elif line.startswith("-") and not line.startswith("---"):
-            rendered.append(_ansi(line, "31", color))
-        elif line.startswith("@@"):
-            rendered.append(_ansi(line, "36", color))
-        else:
-            rendered.append(line)
-    return "\n".join(rendered)
-
-
-def _render_table(text: str) -> str:
+def _render_table(text: str, width: int = 100) -> str:
     rows = []
     for line in text.splitlines():
         if not line.strip() or _is_table_separator(line.strip()):
             continue
         rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
-    width = max(len(row) for row in rows)
-    rows = [row + [""] * (width - len(row)) for row in rows]
-    widths = [max(len(row[index]) for row in rows) for index in range(width)]
-    return "\n".join(
-        "  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)).rstrip()
-        for row in rows
-    )
+    if not rows:
+        return text
+    columns = max(map(len, rows))
+    rows = [row + [""] * (columns - len(row)) for row in rows]
+    widths = [max(len(row[index]) for row in rows) for index in range(columns)]
+    if sum(widths) + 2 * (columns - 1) <= width:
+        return "\n".join("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)).rstrip() for row in rows)
+    cell_width = (width - 3 * (columns - 1)) // columns
+    if cell_width < 4:
+        headers = rows[0]
+        rendered = []
+        for row_number, row in enumerate(rows[1:], 1):
+            rendered.append(f"Record {row_number}")
+            for header, value in zip(headers, row):
+                label = _truncate(header or "Field", max(1, width // 3))
+                rendered.append(_truncate(f"  {label}: {value}", width))
+        return "\n".join(rendered)
+    return "\n".join(" | ".join(_truncate(cell, cell_width) for cell in row) for row in rows)
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return text[:limit]
+    return text[:limit - 1] + "…"
 
 
 def _ansi(text: str, code: str, color: bool) -> str:
-    if not color:
-        return text
-    return f"\033[{code}m{text}\033[0m"
+    return f"\033[{code}m{text}\033[0m" if color else text
+
+
+def _render_diff(text: str, *, color: bool) -> str:
+    output = []
+    for line in text.splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            output.append(_ansi(line, "32", color))
+        elif line.startswith("-") and not line.startswith("---"):
+            output.append(_ansi(line, "31", color))
+        elif line.startswith("@@"):
+            output.append(_ansi(line, "36", color))
+        else:
+            output.append(line)
+    return "\n".join(output)
 
 
 def _args_preview(args: dict) -> str:
     if not isinstance(args, dict) or not args:
         return ""
-    command = args.get("command")
-    if isinstance(command, str) and command:
-        return _one_line(command, 160)
-    for key in ("query", "url", "path", "task", "id"):
+    for key in ("command", "query", "url", "path", "task", "id"):
         value = args.get(key)
         if isinstance(value, str) and value:
-            return _one_line(f"{key}={value}", 160)
-    parts = []
-    for key, value in args.items():
-        if isinstance(value, str) and value:
-            parts.append(f"{key}={_one_line(value, 40)}")
-        if len(parts) == 2:
-            break
-    return " ".join(parts)
+            return _one_line(value, 160)
+    return ""
 
 
 def _one_line(text: str, limit: int = 72) -> str:
-    line = text.splitlines()[0] if text else ""
+    line = " ".join(text.split()) if text else ""
     if len(line) <= limit:
         return line
-    return line[: limit - 1] + "…"
+    return line[:max(0, limit - 1)] + "…"
