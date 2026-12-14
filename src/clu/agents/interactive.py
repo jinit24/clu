@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 import queue
+import subprocess
+import shlex
 import sys
 import threading
 
@@ -30,6 +33,7 @@ class InteractiveAgent(BaseAgent):
         if task:
             self._active_task = task
             self._early_exit_nudges = 0
+        self._awaiting_new_task = False
         self._restore_checkpoint()
         if not resuming:
             self.add_to_context({"role": "system", "content": self.system_prompt})
@@ -53,26 +57,103 @@ class InteractiveAgent(BaseAgent):
             if lines is None:
                 self._save_checkpoint()
                 return _session_result(result)
+            lines = self._handle_commands(lines, source)
+            if lines is None:
+                self._save_checkpoint()
+                return _session_result(result)
+            if self._awaiting_new_task:
+                lines = []
+            while self._awaiting_new_task and not lines:
+                # A /new command resets the transcript; do not make a model
+                # request until the user supplies the new task.
+                line = source.wait()
+                if line is None:
+                    self._save_checkpoint()
+                    return _session_result(result)
+                incoming = _meaningful([line])
+                if _is_exit(incoming):
+                    self._save_checkpoint()
+                    return _session_result(result)
+                lines = self._handle_commands(incoming, source)
+                if lines is None:
+                    self._save_checkpoint()
+                    return _session_result(result)
+            if self._awaiting_new_task and lines:
+                self._awaiting_new_task = False
             for line in lines:
                 self.add_to_context({"role": "user", "content": line})
             result = self.step()
-            waiting_for_user = isinstance(result, dict)
+            waiting_for_user = isinstance(result, dict) and result.get("role") != "exit"
+            if isinstance(result, dict) and result.get("role") == "exit":
+                self._save_checkpoint()
+                return result
             if waiting_for_user and not result.get("tool_calls"):
                 self._save_checkpoint()
             if waiting_for_user and on_result is not None:
                 on_result(result)
 
 
-    def _restore_checkpoint(self) -> None:
-        store = getattr(self, "checkpoint_store", None)
-        if store is None:
+    def _handle_commands(self, lines: list[str], source) -> list[str] | None:
+        kept = []
+        for line in lines:
+            command = line.strip()
+            if command == "/help":
+                print("Commands: /help, /status, /diff, /compact, /checkpoint, /save, /resume [query], /new, /exit", file=sys.stderr)
+                print("Resume from another terminal with: clu --resume-session [query]", file=sys.stderr)
+            elif command == "/status":
+                print(f"Loops this run: {self.loop_count}; cost: ${self.cost_usd:.4f}; tools: {len(self.tool_call_history)}", file=sys.stderr)
+            elif command in {"/checkpoint", "/save"}:
+                self._save_checkpoint()
+                print("Checkpoint saved.", file=sys.stderr)
+            elif command == "/exit" or command == "/quit":
+                return None
+            elif command == "/new":
+                self.context.clear()
+                self._active_task = ""
+                self._early_exit_nudges = 0
+                self._awaiting_new_task = True
+                self.add_to_context({"role": "system", "content": self.system_prompt})
+                print("Started a fresh conversation. What should we work on?", file=sys.stderr)
+            elif command == "/diff":
+                self._run_git_diff()
+            elif command == "/compact":
+                if self.compactor is None:
+                    print("Context compaction is unavailable.", file=sys.stderr)
+                else:
+                    before = len(self.context.messages())
+                    try:
+                        compacted = self.compactor.compact(self.context.messages(), force=True)
+                    except Exception as exc:
+                        print(f"Could not compact context: {exc}", file=sys.stderr)
+                    else:
+                        self.context.clear()
+                        self.context.add(*compacted)
+                        self.cost_usd += getattr(self.compactor, "cost_usd", 0.0)
+                        print(f"Compacted context ({before} messages → {len(compacted)}).", file=sys.stderr)
+            elif command.startswith("/resume"):
+                query = command[len("/resume"):].strip()
+                command = "clu --resume-session" + (f" {shlex.quote(query)}" if query else "")
+                print(f"Start a new terminal and run: {command}", file=sys.stderr)
+            elif command.startswith("/"):
+                print(f"Unknown command: {command}. Type /help for commands.", file=sys.stderr)
+            else:
+                kept.append(line)
+        return kept
+
+    def _run_git_diff(self) -> None:
+        cwd = next((getattr(tool, "cwd", None) for tool in self.tools if getattr(tool, "cwd", None)), os.getcwd())
+        try:
+            tracked = subprocess.run(["git", "diff", "--stat", "--", "."], cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
+            staged = subprocess.run(["git", "diff", "--cached", "--stat", "--", "."], cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
+            untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"], cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
+            parts = [part for part in (staged.stdout.strip(), tracked.stdout.strip()) if part]
+            if untracked.stdout.strip():
+                parts.append("Untracked files:\n" + untracked.stdout.strip())
+            output = "\n".join(parts)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"Could not read git diff: {exc}", file=sys.stderr)
             return
-        checkpoint = store.load()
-        if checkpoint is None:
-            return
-        handoff = format_handoff(checkpoint)
-        if not any(m.get("content") == handoff for m in self.context.messages()):
-            self.add_to_context({"role": "system", "content": handoff})
+        print(output or "No workspace changes.", file=sys.stderr)
 
     def _save_checkpoint(self) -> None:
         store = getattr(self, "checkpoint_store", None)
@@ -84,6 +165,17 @@ class InteractiveAgent(BaseAgent):
         except Exception as exc:
             # A checkpoint failure must not discard or block the durable transcript.
             self.logger.warning("Could not update session checkpoint: %s", exc)
+
+    def _restore_checkpoint(self) -> None:
+        store = getattr(self, "checkpoint_store", None)
+        if store is None:
+            return
+        checkpoint = store.load()
+        if checkpoint is None:
+            return
+        handoff = format_handoff(checkpoint)
+        if not any(m.get("content") == handoff for m in self.context.messages()):
+            self.add_to_context({"role": "system", "content": handoff})
 
     def _read_turn(self, source, waiting_for_user: bool) -> list[str] | None:
         lines = _meaningful(source.drain())
@@ -152,7 +244,7 @@ def _meaningful(lines) -> list[str]:
 
 
 def _is_exit(lines: list[str]) -> bool:
-    return any(line == "/exit" for line in lines)
+    return any(line in {"/exit", "/quit"} for line in lines)
 
 
 def _session_result(result) -> dict:
