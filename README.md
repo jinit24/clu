@@ -73,10 +73,65 @@ CI: unit tests + Docker on push/PR. Manual `evals.yml` runs the golden demo prov
 - `src/clu/agents/` — loop, interactive, subagent
 - `src/clu/models/` — OpenAI Responses
 - `src/clu/perf/` — call timings
-- `src/clu/tools/` — bash, web, schedule, registry
+- `src/clu/tools/` — bash, web, schedule, registry, repo_bug_map
 - `src/clu/evals/` — golden runner
 - `evals/golden/` — suite fixtures
 
+## Long-running task examples
+
+In-repo demos for open-ended, multi-step Clu runs (UI + logic + tests)—not eval
+fixtures:
+
+| App | Path |
+|-----|------|
+| Bond yields editorial site | `bond-rates-at-home/` |
+| Boat docking game + physics tests | `harbor-docking/` |
+
+```bash
+# from this checkout, with API key loaded
+PYTHONPATH=src python3 -m clu.run --interactive --display terminal \
+  --cwd harbor-docking \
+  --max-loops 200 --max-cost 20 \
+  "Improve docking feel, keep tests green, document how to play."
+
+python3 -m http.server 8000 --directory harbor-docking
+node --test harbor-docking/tests/*.test.mjs
+```
+
+Raise `--max-loops` / `--max-cost` vs one-shot questions; prefer `--interactive`
+so you can steer. See each app’s README for details.
+
 ### Interactive sessions
 
-Interactive conversations are saved automatically as JSONL under `.clu/sessions/` in the current working directory (private local state, ignored by Git). Session names use the first task plus a timestamp. Run `python -m clu.run placeholder --list-sessions` to list sessions, then restore one with `python -m clu.run --interactive --session <name> Continue`. A new session starts automatically if `--session` is omitted. Use `--session-file PATH` for an explicit custom location; `--resume` resumes that file.
+Interactive conversations are saved automatically as JSONL under `.clu/sessions/` at the git root of the directory you launched from (private local state, ignored by Git). The `clu` command sets `CLU_ROOT` and keeps those sessions in the clu checkout, so the same names work from any directory. Tool commands still run in the directory where you started `clu`. Type `/help` in a running session for local commands: `/status`, `/diff`, `/compact`, `/checkpoint`, `/resume [query]`, `/new`, and `/exit` (also `/quit`). `clu --version` prints the CLI version; `clu --search-sessions QUERY` filters saved conversations. Run `clu` to start an interactive conversation, `clu /resume` (or `clu --resume-session [search text]`) to find and resume a previous one, and `clu --list-sessions` to list saved sessions. Use `clu --resume-latest` to reopen the most recently updated one. In a running chat, `/help`, `/status`, and `/checkpoint` are available; `/resume` prints the resume command. Use `--session-file PATH --resume-file` for explicit JSONL history.
+
+### Local operations dashboard
+
+Clu can build a local HTML dashboard from its performance and crash event logs:
+
+```sh
+python -m clu.dashboard --output clu-dashboard.html
+```
+
+By default, performance events are written to `~/.clu/perf/events.jsonl` and
+crashes to `~/.clu/crashes/events.jsonl`. Set `CLU_PERF_DIR` and
+`CLU_CRASHES_DIR` to change these locations, or set `CLU_PERF=0` to disable
+performance recording. Events are local and do not include prompts or model
+responses. Existing performance event attributes can include tool argument
+previews, so protect the log as local operational data. Satisfaction is shown
+as not measured because Clu has no explicit feedback signal. CPU and memory
+sampling are not continuously collected; do not interpret unavailable values
+as zero. Dashboard counts represent observed events only.
+
+
+### Repository bug research
+
+The `repo_bug_map` tool provides a bounded, read-only map of source, tests, docs,
+likely system boundaries, bug-family cues, and L1/L2/L3 validation suggestions.
+Use it as reusable investigation context—not as a bug detector: verify expected
+behavior from repository contracts and validate candidates against observed
+behavior. Keyword matches are navigation hints only.
+
+## Optional MCP integrations
+
+Connect explicitly configured [Model Context Protocol](https://modelcontextprotocol.io/) servers with `clu --mcp-config ~/.config/clu/mcp.json` or `CLU_MCP_CONFIG`. Install MCP support using `pip install -e '.[mcp]'`. Configured servers run as child processes with your operating-system permissions; only configure trusted servers and apply your own filesystem/network restrictions. See [docs/mcp.md](docs/mcp.md) for configuration, lifecycle, and security guidance. Development and pull-request workflow: [docs/development.md](docs/development.md).

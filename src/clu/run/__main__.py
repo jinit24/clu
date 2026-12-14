@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import shlex
+import os
 import sys
 
 from clu.agents.interactive import InteractiveAgent, StdinSteer
@@ -13,26 +14,32 @@ from clu.run.factory import build_agent
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run Clu locally.")
-    parser.add_argument("task", help="Task for the agent to run")
+    parser = argparse.ArgumentParser(description="Run Clu locally.", allow_abbrev=False)
+    parser.add_argument("task", nargs="?", default=None, help="Task for the agent to run (omit to start an interactive session)")
     parser.add_argument("--model-provider", choices=["openai", "demo"], default="openai")
     parser.add_argument("--model", default="gpt-6-luna")
     parser.add_argument("--api-key-env-var", default="OPENAI_API_KEY")
     parser.add_argument("--cwd", default=None)
+    parser.add_argument("--mcp-config", default=None, help="JSON MCP stdio server config (or set CLU_MCP_CONFIG); servers execute with your OS permissions")
     parser.add_argument("--max-loops", type=int, default=5)
     parser.add_argument("--max-cost", type=float, default=1.0)
     parser.add_argument("--schedule-root", default="schedules", help="Directory for scheduled jobs (default: ./schedules); set empty to disable scheduling")
     parser.add_argument("--session-file", default=None, help="Persist conversation messages as JSONL (advanced; use --session for named repo-local sessions)")
     parser.add_argument("--session", default=None, help="Resume a named session stored under .clu/sessions")
     parser.add_argument("--list-sessions", action="store_true", help="List saved repo-local sessions and exit")
-    parser.add_argument("--resume", action="store_true", help="Resume history from --session-file")
+    parser.add_argument("--version", action="version", version="clu 0.1.0")
+    parser.add_argument("--search-sessions", metavar="QUERY", help="Search saved session names and summaries")
+    parser.add_argument("--resume-latest", action="store_true", help="Resume the most recently updated session")
+    parser.add_argument("--resume-session", "--resume", nargs="?", const="", dest="resume_session", metavar="QUERY", help="Find and resume a saved named session")
+    parser.add_argument("--resume-file", dest="resume_file", action="store_true", help="Resume history from --session-file")
+    parser.add_argument("--fresh", action="store_true", help="With no task, start a fresh interactive conversation")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument(
         "--interactive",
         action="store_true",
         help="Keep the session open until /exit or end of input. --max-loops does not apply. Lines typed during a tool call are added before the next model call.",
     )
-    parser.add_argument("--display", choices=["plain", "terminal"], default="plain")
+    parser.add_argument("--display", choices=["plain", "terminal"], default="terminal")
     parser.add_argument(
         "--expand",
         action="store_true",
@@ -49,21 +56,66 @@ def build_display(name: str, expand: bool, stream=None):
 
 
 def run_task_command(args, display) -> dict:
-    if args.list_sessions:
-        for name, summary in SessionStore().list():
+    if args.list_sessions or args.search_sessions is not None:
+        sessions = SessionStore().list()
+        if args.search_sessions is not None:
+            query = args.search_sessions.lower()
+            sessions = [(name, summary) for name, summary in sessions if query in name.lower() or query in summary.lower()]
+        for name, summary in sessions:
             print(f"{name}\t{summary}")
         return {"result": {"role": "exit", "content": "SessionList"}, "cost_usd": 0, "loops": 0, "tool_calls": [], "turns_shown": True}
+    if args.resume_session is not None and not args.interactive:
+        matches = SessionStore().list()
+        query = args.resume_session.strip().lower()
+        if query:
+            matches = [(n, s) for n, s in matches if query in n.lower() or query in s.lower()]
+        if not matches:
+            raise ValueError("No matching saved sessions; try `clu --list-sessions`")
+        if len(matches) == 1:
+            args.session = matches[0][0]
+        else:
+            for i, (name, summary) in enumerate(matches, 1):
+                print(f"{i}. {name} — {summary}")
+            if not sys.stdin.isatty():
+                raise ValueError("Multiple sessions match; pass a search query or run `clu --resume-session` in a terminal to choose")
+            while True:
+                choice = input("Resume which session? (number, or q to cancel) ").strip()
+                if choice.lower() in {"q", "quit", "exit"}:
+                    return {"result": {"role": "exit", "content": "Cancelled"}, "cost_usd": 0, "loops": 0, "tool_calls": [], "turns_shown": True}
+                if choice.isdigit() and 1 <= int(choice) <= len(matches):
+                    args.session = matches[int(choice) - 1][0]
+                    break
+        args.interactive = True
+        args.task = ""
+    if args.resume_latest and not args.interactive:
+        sessions = SessionStore().list()
+        if not sessions:
+            raise ValueError("No saved Clu sessions found in this directory")
+        args.session = sessions[0][0]
+        args.interactive = True
+        if args.task is None:
+            args.task = ""
+    if args.task is None and not args.list_sessions and not args.session and not args.resume_file and not args.resume_session and not args.resume_latest:
+        try:
+            args.task = "" if args.fresh else input("What should we work on? ").strip()
+        except EOFError:
+            args.task = ""
+        args.interactive = True
+        if not args.task and args.fresh:
+            args.task = "Work with me on the task I describe next."
     if args.session and args.session_file:
         raise ValueError("Use either --session or --session-file, not both")
     if args.session and not args.interactive:
         raise ValueError("--session is available only with --interactive")
-    if args.resume and not args.interactive:
+    if args.resume_file and not args.interactive:
         raise ValueError("--resume is available only with --interactive")
     if args.session_file and not args.interactive:
         raise ValueError("--session-file is available only with --interactive")
-    if args.resume and not args.session_file:
+    if args.resume_file and not args.session_file:
         raise ValueError("--resume requires --session-file")
     store = SessionStore()
+    if args.session and args.task is None:
+        args.task = ""
     session_name = None
     if args.session:
         context = store.open(args.session)
@@ -71,16 +123,16 @@ def run_task_command(args, display) -> dict:
     elif args.interactive and not args.session_file:
         session_name, context = store.create(args.task)
         print(f"Session: {session_name} (saved in {store.directory})", file=sys.stderr, flush=True)
-        print(f"Restore with: python -m clu.run --interactive --session {session_name} Continue", file=sys.stderr, flush=True)
+        print(f"Restore with: clu --session {shlex.quote(session_name)} Continue", file=sys.stderr, flush=True)
     else:
-        context = JsonlContext(args.session_file, resume=args.resume) if args.session_file else None
+        context = JsonlContext(args.session_file, resume=args.resume_file) if args.session_file else None
     if context is not None and session_name is None:
         session_path = str(context.path.resolve())
         print(f"Session file: {session_path}", file=sys.stderr, flush=True)
         resume_path = shlex.quote(session_path)
         print(
             f"Resume later with: python -m clu.run --interactive "
-            f"--session-file {resume_path} --resume Continue",
+            f"--session-file {resume_path} --resume-file Continue (or: clu --interactive --session-file {resume_path} --resume-file Continue)",
             file=sys.stderr,
             flush=True,
         )
@@ -93,6 +145,7 @@ def run_task_command(args, display) -> dict:
         model_provider=args.model_provider,
         model=args.model,
         cwd=args.cwd,
+        mcp_config=args.mcp_config or os.environ.get("CLU_MCP_CONFIG"),
         max_cost=args.max_cost,
         max_loops=args.max_loops,
         api_key_env_var=args.api_key_env_var,
@@ -107,13 +160,11 @@ def run_task_command(args, display) -> dict:
         if args.display != "terminal":
             return
         shown["turns"] += 1
-        display.finish(
-            {
-                "result": result,
-                "cost_usd": agent.cost_usd,
-                "loops": agent.loop_count,
-                "tool_calls": agent.tool_call_history,
-            }
+        display.on_turn_result(
+            result,
+            cost_usd=agent.cost_usd,
+            loops=agent.loop_count,
+            tool_calls=agent.tool_call_history,
         )
 
     if args.interactive:
@@ -129,15 +180,31 @@ def run_task_command(args, display) -> dict:
         "loops": agent.loop_count,
         "tool_calls": agent.tool_call_history,
         "turns_shown": shown["turns"] > 0,
+        "resume_command": (
+            f"clu --session {shlex.quote(session_name)} Continue"
+            if session_name else None
+        ),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    if argv is None:
+        argv = sys.argv[1:]
+    # `clu /resume [query]` and `clu /help` are first-class interactive controls.
+    if argv and argv[0] == "/resume":
+        argv = ["--resume-session", *(argv[1:])]
+    elif argv and argv[0] == "/help":
+        parser.print_help()
+        print("\nResume a saved conversation: clu --resume-session [search text]")
+        return 0
+    args = parser.parse_args(argv)
     display = build_display(args.display, args.expand)
     payload = run_task_command(args, display)
     turns_shown = payload.pop("turns_shown", False)
-    if not turns_shown:
+    if args.display == "terminal" and args.interactive and turns_shown:
+        display.finish_session(payload)
+    elif not turns_shown:
         display.finish(payload)
     return 0
 

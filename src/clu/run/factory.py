@@ -10,8 +10,9 @@ from clu.context import Context, InMemoryContext
 from clu.dotenv import load_dotenv
 from clu.models import OpenAIModel
 from clu.perf import describe_model, enabled, recorder, time_tool, wrap_call
-from clu.tools import BashTool, ScheduleTool
+from clu.tools import BashTool, RepoBugMapTool, ScheduleTool
 from clu.tools.web import WebFetchTool, WebSearchTool
+from clu.tools.mcp import load_mcp_tools
 
 
 class DemoModel:
@@ -57,12 +58,20 @@ def build_agent(
     checkpoint_store=None,
     _worker: bool = False,
     _session_path: str | None = None,
+    mcp_config: str | None = None,
 ) -> BaseAgent:
     session_path = _session_path
     if session_path is None and context is not None:
         found = getattr(context, "path", None)
         session_path = str(found) if found else None
-    tools = [BashTool(cwd=cwd, debug=debug, read_only=_read_only, session_path=session_path)]
+    tools = [
+        BashTool(cwd=cwd, debug=debug, read_only=_read_only, session_path=session_path),
+        RepoBugMapTool(cwd=cwd),
+    ]
+    # MCP servers are explicit opt-in integrations. Read-only workers never
+    # inherit external capabilities or write-capable MCP tools.
+    if mcp_config and not _read_only and not _worker:
+        tools.extend(load_mcp_tools(mcp_config))
     if enable_web and not _read_only:
         tools.extend([WebSearchTool(), WebFetchTool()])
     if schedule_root is not None:
@@ -108,7 +117,6 @@ def build_agent(
         tools.append(
             SubagentTool(
                 build_worker_agent,
-                max_children=50,
                 max_total_cost_usd=max_cost * 0.75,
                 max_child_cost_usd=max_cost * 0.25,
             )

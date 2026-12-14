@@ -25,3 +25,7 @@ evals/golden/**/workspace/
 
 # Generated local contract graph artifacts
 .clu/contract-graph.json
+
+# Local MCP server configuration can contain credentials.
+.mcp.json
+mcp.json
