@@ -20,7 +20,7 @@ class SubagentTool:
         self,
         agent_factory: Callable[[], BaseAgent],
         *,
-        max_children: int = 50,
+        max_children: int | None = None,
         max_task_chars: int = 8_000,
         max_result_chars: int = 12_000,
         max_total_cost_usd: float = 0.0,
@@ -63,7 +63,7 @@ class SubagentTool:
             return {"status": "error", "error": "task must be a non-empty string"}
         if len(task) > self.max_task_chars:
             return {"status": "error", "error": f"task exceeds {self.max_task_chars} characters"}
-        if self.calls >= self.max_children:
+        if self.max_children is not None and self.calls >= self.max_children:
             return {"status": "limit_reached", "max_children": self.max_children}
 
         if self.max_total_cost_usd and self.total_cost_usd >= self.max_total_cost_usd:

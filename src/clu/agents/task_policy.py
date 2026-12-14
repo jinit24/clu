@@ -7,13 +7,7 @@ finishes. Patterns stay generic—no benchmark- or task-specific recipes.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
-from clu.agents.contract_graph import (
-    GRAPH_NAME,
-    hunt_contracts,
-    load_contract_graph,
-)
 from clu.tools.bash import _looks_mutating
 
 # Signals that the user wants broad discovery / sustained repair, not one edit.
@@ -105,13 +99,9 @@ _CONTRACT_REGISTER_HEADING = re.compile(
     r"(?:^|\n)#+\s*contract\s+register\b",
     re.IGNORECASE | re.MULTILINE,
 )
-_MIN_CONTRACT_REGISTER_BULLETS = 2
-_MIN_CONTRACT_AREAS_BROAD_HUNT = 3
 
 # Soft floor: open-ended work that stops after a handful of tool calls is early.
 _MIN_OPEN_ENDED_TOOL_CALLS = 8
-# Soft floor: a hunt that only touched one production file is still a single-module stop.
-_MIN_HUNT_PRODUCTION_PATHS = 3
 _SOURCE_PATH_RE = re.compile(
     r"[\w./-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|c|cc|cpp|h|hpp|rb|php)\b",
     re.IGNORECASE,
@@ -121,13 +111,20 @@ _NON_PRODUCTION_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
+NO_PROGRESS_NUDGE = (
+    "Do not stop with a generic no-findings response. Summarize which production "
+    "areas and documented contracts you actually examined, what concrete candidate "
+    "mismatches you evaluated, and what blocked reproducing or fixing any supported "
+    "issue. If none were found, expand the search across another relevant area first."
+)
+
 EARLY_EXIT_NUDGE = (
     "Continue working: this task still looks open-ended or under-researched. "
     "Do not finish after one speculative fix or a compile-only / spot check. "
     "Prefer in-repo research—docs, docstrings, types, configs, and existing tests—"
     "over guessing or external lookup unless the task needs current outside facts. "
-    "Keep a short evidence-based candidate list, confirm each against a contract, "
-    "apply the smallest complete fix, then keep hunting. "
+    "Keep a short evidence-based candidate list, compare each against a cited contract, "
+    "and use runnable probes when practical; fix supported mismatches, then keep hunting. "
     "Finish only after systematic coverage of the relevant modules, or report "
     "remaining candidates and what blocked further work. Use tools."
 )
@@ -139,41 +136,35 @@ NO_RESEARCH_NUDGE = (
 )
 
 CONTRACT_REGISTER_NUDGE = (
-    "Build cited business context first: "
-    "`python -m clu.agents.contract_graph_cli build . --task '<task>'` "
-    "(indexes docs and adds phrase-cited proposals into `.clu/contract-graph.json`). "
-    "Treat proposals as unaccepted. Then hunt mismatches against those statements. "
-    "The graph is a notebook, not the stop condition: filling verdicts or "
-    "`closure` closed=true does not mean the hunt is done. "
-    "`python -m clu.agents.contract_graph_cli verdict .clu/contract-graph.json --id <id> --verdict <v> --note '...'`. "
-    "A markdown `## Contract register` is a working copy, not completion."
-)
-
-THIN_HUNT_NUDGE = (
-    "Continue the hunt: closing the contract graph or editing one production module "
-    "is not completion. Compare more documented contracts to other production areas, "
-    "apply the smallest complete fix for each confirmed mismatch, then keep going. "
-    "Finish only after systematic coverage of relevant modules, or report remaining "
-    "candidates and what blocked further work. Use tools."
+    "Before finishing this broad hunt, keep a concise working register of the "
+    "strongest expected-versus-observed candidates. For each, record the expected "
+    "behavior and its source/strength, the actual behavior and evidence, and whether "
+    "a mismatch is supported, uncertain, or ruled out. Do not create a graph or "
+    "treat the register as a completion gate; continue searching other relevant "
+    "areas and report coverage limits."
 )
 
 EDIT_BEFORE_REGISTER_NUDGE = (
-    "Do not edit production source yet. First build or inspect `.clu/contract-graph.json` "
-    "using `PYTHONPATH=src python -m clu.agents.contract_graph_cli build <repo-root> --task '<task>'`, "
-    "then run the `discover` subcommand to add cited proposals, then publish the `## Contract register` "
-    "(see prior guidance): map modules to documented expected behavior, then hunt "
-    "mismatches. Tests that happen to pass on checkout are regression guards only—"
-    "they are not proof that contracts are satisfied."
+    "Before editing production code, state the concrete expected-versus-observed "
+    "mismatch and its evidence. Rank expected-behavior sources: public docs and "
+    "public docstrings/types are strong; nearby comments are medium; names and "
+    "signatures are weak; caller assumptions are inferred and uncertain, so probe "
+    "them before treating them as a bug. Use repo_bug_map when useful as a bounded, "
+    "static navigation aid: inspect source evidence and contracts yourself, then "
+    "validate candidates with evidence fitted to L1/L2/L3. Keyword cues are not "
+    "findings or proof of completeness. For undocumented edges, try systematic "
+    "input/environment variations (empty, None, repeated use, paths, streams, "
+    "platforms). A graph is optional; this is not a requirement to register every "
+    "claim before making a supported fix."
 )
 
+
 TESTS_ONLY_EXIT_NUDGE = (
-    "Your completion still leans on test pass counts or suite green. For this task, "
-    "use the queryable `.clu/contract-graph.json` as a traceability aid (validate it with "
-    "`PYTHONPATH=src python -m clu.agents.contract_graph_cli check .clu/contract-graph.json`), "
-    "finish only after contract-based evidence: reference your Contract register, "
-    "state which expected behaviors you checked (docs/docstrings/types), which "
-    "mismatches you fixed, and which areas remain open. Passing the visible pytest "
-    "suite does not mean discoverable bugs are exhausted."
+    "Your completion still leans on test pass counts or suite green. State which "
+    "expected-versus-observed behaviors you checked, how strong their expected "
+    "evidence is (docs/docstrings/types/comments/names or inferred caller behavior), "
+    "what mismatches you fixed or rejected, and which areas remain open. Passing "
+    "the visible suite does not mean discoverable bugs are exhausted."
 )
 
 
@@ -232,19 +223,8 @@ def _assistant_texts(messages: list[dict] | None) -> list[str]:
 
 
 def contract_register_present(messages: list[dict] | None, *, task: str = "") -> bool:
-    """True when the agent published a minimally structured contract register."""
-    min_bullets = (
-        _MIN_CONTRACT_AREAS_BROAD_HUNT
-        if is_open_ended_task(task)
-        else _MIN_CONTRACT_REGISTER_BULLETS
-    )
-    for text in _assistant_texts(messages):
-        if not _CONTRACT_REGISTER_HEADING.search(text):
-            continue
-        bullets = len(re.findall(r"(?m)^\s*[-*]\s+\S", text))
-        if bullets >= min_bullets:
-            return True
-    return False
+    """True when working comparison notes were published; no graph/schema required."""
+    return any(_CONTRACT_REGISTER_HEADING.search(text) for text in _assistant_texts(messages))
 
 
 def tests_only_completion_claim(text: str) -> bool:
@@ -294,26 +274,8 @@ def production_paths_touched(tool_call_history: list | None) -> set[str]:
     return paths
 
 
-def load_repo_contract_graph(repo_root: str | None):
-    if not repo_root:
-        return None
-    path = Path(repo_root) / ".clu" / GRAPH_NAME
-    if not path.is_file():
-        return None
-    try:
-        return load_contract_graph(path)
-    except (OSError, ValueError):
-        return None
-
-
-def min_hunt_contracts(task: str) -> int:
-    return _MIN_CONTRACT_AREAS_BROAD_HUNT if is_open_ended_task(task) else _MIN_CONTRACT_REGISTER_BULLETS
-
-
 def contract_context_ready(messages: list[dict] | None, *, task: str = "", repo_root: str | None = None) -> bool:
-    graph = load_repo_contract_graph(repo_root)
-    if graph is not None and hunt_contracts(graph):
-        return True
+    """True when a useful, evidence-linked working register has been published."""
     return contract_register_present(messages, task=task)
 
 
@@ -331,22 +293,19 @@ def code_edit_before_register_reason(
     messages: list[dict] | None,
     *,
     repo_root: str | None = None,
+    tool_call_history: list | None = None,
     nudge_count: int,
     max_nudges: int,
 ) -> str | None:
-    """Block mutating bash until cited contract context exists."""
+    """Block production edits until a working evidence register exists."""
     if nudge_count >= max_nudges:
         return None
     if not requires_contract_register(task):
         return None
-    if contract_context_ready(messages, task=task, repo_root=repo_root):
+    if not production_paths_touched(tool_calls):
         return None
-    for tool_call in tool_calls or []:
-        if tool_call.get("name") != "bash":
-            continue
-        command = (tool_call.get("args") or {}).get("command", "")
-        if _looks_mutating(command):
-            return "edit_before_register"
+    if not contract_context_ready(messages, task=task, repo_root=repo_root):
+        return "edit_before_register"
     return None
 
 
@@ -391,16 +350,21 @@ def premature_finish_reason(
     if any(marker in lower for marker in _PREMATURE_SINGLE_FIX):
         return "single_fix_claim"
 
-    if len(production_paths_touched(tool_call_history)) < _MIN_HUNT_PRODUCTION_PATHS:
-        return "thin_hunt"
-
     if any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS):
         return None
+
+    # Open-ended discovery requests need a concrete progress report. This still
+    # allows honest partial completion, but rejects generic "nothing found"
+    # responses after only a small amount of exploration.
+    if contract_hunt and not production_paths_touched(tool_call_history):
+        return "no_progress_report"
 
     return None
 
 
 def nudge_for_reason(reason: str) -> str:
+    if reason == "no_progress_report":
+        return NO_PROGRESS_NUDGE
     if reason == "no_research":
         return NO_RESEARCH_NUDGE
     if reason == "no_contract_register":
@@ -409,6 +373,4 @@ def nudge_for_reason(reason: str) -> str:
         return EDIT_BEFORE_REGISTER_NUDGE
     if reason == "tests_only_exit":
         return TESTS_ONLY_EXIT_NUDGE
-    if reason == "thin_hunt":
-        return THIN_HUNT_NUDGE
     return EARLY_EXIT_NUDGE

@@ -24,6 +24,31 @@ class SubagentToolTests(unittest.TestCase):
         self.assertIn("src/a.py", result["result"]["content"])
         self.assertEqual(tool.call({"task": "another"})["status"], "limit_reached")
 
+    def test_child_limit_is_unbounded_by_default(self):
+        child = Mock()
+        child.run.return_value = {"role": "assistant", "content": "done"}
+        child.cost_usd = 0.0
+        child.loop_count = 1
+        tool = SubagentTool(lambda: child)
+
+        for _ in range(51):
+            result = tool.call({"task": "inspect an independent module"})
+            self.assertEqual(result["status"], "completed")
+
+        self.assertEqual(tool.calls, 51)
+
+    def test_child_limit_can_be_configured_explicitly(self):
+        child = Mock()
+        child.run.return_value = {"role": "assistant", "content": "done"}
+        child.cost_usd = 0.0
+        child.loop_count = 1
+        tool = SubagentTool(lambda: child, max_children=2)
+
+        self.assertEqual(tool.call({"task": "first"})["status"], "completed")
+        self.assertEqual(tool.call({"task": "second"})["status"], "completed")
+        self.assertEqual(tool.call({"task": "third"})["status"], "limit_reached")
+        self.assertEqual(tool.calls, 2)
+
     def test_parent_accounts_for_child_cost(self):
         model = Mock()
         model.call.return_value = {"role": "assistant", "content": "ok", "extra": {"cost_usd": 0.1}}
@@ -67,6 +92,24 @@ if __name__ == "__main__":
     unittest.main()
 
 class DirectorPromptTests(unittest.TestCase):
+    def test_worker_prompt_requires_scope_evidence_oracle_and_handoff(self):
+        from clu.prompts.subagent import SUBAGENT_SYSTEM_PROMPT
+
+        for phrase in (
+            "Treat the delegated task as your contract",
+            "edit permissions/ownership",
+            "acceptance criteria",
+            "silently widen",
+            "conflicts, dependencies",
+            "collection/runtime failures",
+            "expected behavior and its source/strength",
+            "smallest reproducible case",
+            "exact scope and files examined/changed",
+            "shared\nbaseline, conflict resolution",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, SUBAGENT_SYSTEM_PROMPT)
+
     def test_factory_uses_base_prompt_for_director_and_worker_prompt_for_child(self):
         import tempfile
         from pathlib import Path

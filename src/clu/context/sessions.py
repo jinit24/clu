@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from clu.context.jsonl import JsonlContext
+from clu.paths import default_session_directory
 
 
 def session_slug(text: str) -> str:
@@ -16,7 +17,9 @@ def session_slug(text: str) -> str:
 
 
 class SessionStore:
-    def __init__(self, directory: str | Path = ".clu/sessions") -> None:
+    def __init__(self, directory: str | Path | None = None) -> None:
+        if directory is None:
+            directory = default_session_directory()
         self.directory = Path(directory).expanduser().resolve()
 
     def create(self, task: str) -> tuple[str, JsonlContext]:

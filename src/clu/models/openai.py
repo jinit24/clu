@@ -5,6 +5,8 @@ import os
 import sys
 from collections.abc import Callable
 
+from clu.resilience import call_with_retries, is_transient_error
+
 
 def _emit_status(on_status, text, last_status):
     if not isinstance(text, str) or not text.strip() or text.strip() == last_status:
@@ -34,6 +36,9 @@ class OpenAIModel:
         reasoning_effort: str | None = "low",
         context_window_tokens: int | None = None,
         max_input_tokens: int | None = None,
+        max_retries: int = 5,
+        retry_base_delay_sec: float = 1.0,
+        retry_max_delay_sec: float = 60.0,
         debug: bool = False,
     ):
         self.model = model
@@ -44,6 +49,9 @@ class OpenAIModel:
         self.input_cost_per_million_tokens = input_cost_per_million_tokens
         self.output_cost_per_million_tokens = output_cost_per_million_tokens
         self.reasoning_effort = reasoning_effort
+        self.max_retries = max_retries
+        self.retry_base_delay_sec = retry_base_delay_sec
+        self.retry_max_delay_sec = retry_max_delay_sec
         self.debug = debug
         if context_window_tokens is None and max_input_tokens is None:
             context_window_tokens, max_input_tokens = _CONTEXT_LIMITS.get(model, (None, None))
@@ -62,15 +70,64 @@ class OpenAIModel:
             kwargs["reasoning"] = {"effort": self.reasoning_effort}
 
         formatted = self._format_input(messages)
-        if on_tool_call is not None or on_status is not None:
-            response = self._create_streaming(formatted, on_tool_call, on_status, **kwargs)
-        else:
-            response = self.client.responses.create(
-                model=self.model,
-                input=formatted,
-                **kwargs,
-            )
+        try:
+            if on_tool_call is not None or on_status is not None:
+                # A stream can fail after the SDK has returned its iterator, where
+                # the SDK's own request retries no longer apply. Retry transient
+                # failures only while no callback output has escaped to the caller.
+                emitted = False
+
+                def track(callback):
+                    if callback is None:
+                        return None
+                    def wrapped(value):
+                        nonlocal emitted
+                        emitted = True
+                        callback(value)
+                    return wrapped
+
+                def once():
+                    return self._create_streaming(
+                        formatted, track(on_tool_call), track(on_status), **kwargs
+                    )
+
+                response = call_with_retries(
+                    once,
+                    max_attempts=self.max_retries,
+                    base_delay_sec=self.retry_base_delay_sec,
+                    max_delay_sec=self.retry_max_delay_sec,
+                    is_retryable=lambda error: (not emitted) and is_transient_error(error),
+                    on_retry=self._log_retry,
+                )
+            else:
+                # Non-streaming path (BaseAgent.query) needs the same transient retries;
+                # otherwise a single APITimeoutError aborts the whole agent run.
+                response = call_with_retries(
+                    lambda: self.client.responses.create(
+                        model=self.model,
+                        input=formatted,
+                        **kwargs,
+                    ),
+                    max_attempts=self.max_retries,
+                    base_delay_sec=self.retry_base_delay_sec,
+                    max_delay_sec=self.retry_max_delay_sec,
+                    on_retry=self._log_retry,
+                )
+        except Exception as error:
+            # SDK/API errors frequently include a request ID and response metadata;
+            # preserve the original exception so callers can retry or diagnose it.
+            if self.debug:
+                print(f"OpenAI request failed: {type(error).__name__}: {error}", file=sys.stderr)
+            raise
         return self._message_from_response(response)
+
+    def _log_retry(self, error: BaseException, attempt: int, delay: float) -> None:
+        if self.debug:
+            print(
+                f"Retrying transient OpenAI failure ({attempt}/{self.max_retries - 1}) "
+                f"in {delay:.1f}s: {type(error).__name__}: {error}",
+                file=sys.stderr,
+            )
 
     def _message_from_response(self, response) -> dict:
         native_tool_calls = self._extract_native_tool_calls(response)

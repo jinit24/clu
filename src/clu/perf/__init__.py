@@ -17,15 +17,14 @@ _ATTR_ORDER = (
     "input_tokens",
     "output_tokens",
     "reasoning_tokens",
+    "cost_usd",
+    "argument_count",
     "tool_calls",
-    "preview",
-    "output_chars",
     "exit_code",
     "timed_out",
     "status",
     "error",
 )
-_PREVIEW_KEYS = ("command", "url", "query", "task", "action")
 _OFF = {"0", "false", "no", "off"}
 _cached = None
 
@@ -95,7 +94,7 @@ def wrap_call(inner, log: JsonlRecorder, name: str, describe):
                 result = base.call(self, *args, **kwargs)
             except Exception as error:
                 attrs = _safe_describe(describe, args, kwargs, None)
-                attrs["error"] = type(error).__name__
+                attrs["error_type"] = type(error).__name__
                 _safe_write(log, name, started, False, attrs)
                 raise
             _safe_write(log, name, started, True, _safe_describe(describe, args, kwargs, result))
@@ -112,10 +111,10 @@ def time_tool(log: JsonlRecorder, name: str, args, fn):
         result = fn()
     except Exception as error:
         attrs = _tool_attrs(args, None)
-        attrs["error"] = type(error).__name__
+        attrs["error_type"] = type(error).__name__
         _safe_write(log, name, started, False, attrs)
         raise
-    _safe_write(log, name, started, True, _tool_attrs(args, result))
+    _safe_write(log, name, started, _tool_ok(result), _tool_attrs(args, result))
     return result
 
 
@@ -139,6 +138,12 @@ def describe_model(args, kwargs, result) -> dict:
     reasoning = _reasoning_tokens(usage)
     if reasoning is not None:
         attrs["reasoning_tokens"] = reasoning
+    cost = extra.get("cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
+        attrs["cost_usd"] = cost
+    content = result.get("content")
+    if isinstance(content, str):
+        attrs["output_chars"] = len(content)
     names = [
         call.get("name")
         for call in result.get("tool_calls") or []
@@ -151,12 +156,14 @@ def describe_model(args, kwargs, result) -> dict:
 
 def describe_tool(args, result) -> dict:
     attrs = {}
-    preview = _preview(args)
-    if preview:
-        attrs["preview"] = preview
+    if isinstance(args, dict):
+        attrs["argument_count"] = len(args)
     if result is None:
         return attrs
-    attrs["output_chars"] = len(json.dumps(result, default=str))
+    try:
+        attrs["output_chars"] = len(json.dumps(result, default=str))
+    except (TypeError, ValueError, OverflowError):
+        attrs["output_chars"] = 0
     if not isinstance(result, dict):
         return attrs
     exit_code = _as_int(result.get("exit_code"))
@@ -164,12 +171,13 @@ def describe_tool(args, result) -> dict:
         attrs["exit_code"] = exit_code
     if result.get("timed_out") is True:
         attrs["timed_out"] = True
+    if result.get("crash") is True:
+        attrs["crash"] = True
     status = result.get("status")
     if isinstance(status, str) and status:
         attrs["status"] = status
-    error = result.get("error")
-    if isinstance(error, str) and error:
-        attrs["error"] = " ".join(error.split())[:160]
+    if result.get("error"):
+        attrs["error_type"] = "tool_error"
     return attrs
 
 
@@ -292,6 +300,20 @@ def _safe_describe(describe, args, kwargs, result) -> dict:
     return dict(attrs) if isinstance(attrs, dict) else {}
 
 
+def _tool_ok(result) -> bool:
+    """Interpret the common structured-error shape used by tools as failure."""
+    if not isinstance(result, dict):
+        return True
+    if result.get("crash") is True or result.get("timed_out") is True:
+        return False
+    if isinstance(result.get("exit_code"), int) and not isinstance(result.get("exit_code"), bool) and result["exit_code"] != 0:
+        return False
+    status = result.get("status")
+    if isinstance(status, str) and status.lower() in {"error", "failed", "failure"}:
+        return False
+    return result.get("ok") is not False
+
+
 def _tool_attrs(args, result) -> dict:
     try:
         attrs = describe_tool(args, result)
@@ -305,16 +327,6 @@ def _safe_write(log: JsonlRecorder, name: str, started: float, ok: bool, attrs: 
         log.write(name, int((time.perf_counter() - started) * 1000 + 0.5), ok, attrs)
     except Exception:
         return
-
-
-def _preview(args) -> str | None:
-    if not isinstance(args, dict):
-        return None
-    for key in _PREVIEW_KEYS:
-        value = args.get(key)
-        if isinstance(value, str) and value.strip():
-            return " ".join(value.split())[:120]
-    return None
 
 
 def _reasoning_tokens(usage: dict):

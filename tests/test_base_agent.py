@@ -64,6 +64,75 @@ class BaseAgentTest(unittest.TestCase):
         self.assertEqual(agent.context.messages()[1], {"role": "user", "content": "hello"})
         self.assertEqual(result["role"], "assistant")
 
+    def test_model_failure_returns_clean_exit_and_persists_error(self):
+        class BadRequestModel:
+            def call(self, messages, **kwargs):
+                raise ValueError("simulated permanent model error")
+
+        agent = BaseAgent(model=BadRequestModel(), tools=[])
+        agent.max_loop_count = 1
+
+        result = agent.run("hello")
+
+        self.assertEqual(result["role"], "exit")
+        self.assertIn("ValueError", result["content"])
+        self.assertIn("simulated permanent model error", result["content"])
+        self.assertEqual(agent.context.messages()[-1], result)
+
+    def test_transient_model_timeout_is_retried_then_continues(self):
+        class FlakyThenOk:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls < 3:
+                    raise TimeoutError("simulated OpenAI timeout")
+                return {"role": "assistant", "content": "recovered"}
+
+        model = FlakyThenOk()
+        agent = BaseAgent(
+            model=model,
+            tools=[],
+            model_max_retries=5,
+            model_retry_base_delay_sec=0.01,
+            model_retry_max_delay_sec=0.02,
+        )
+        agent.max_loop_count = 1
+
+        with patch("clu.resilience.time.sleep", return_value=None):
+            result = agent.run("hello")
+
+        self.assertEqual(result["role"], "assistant")
+        self.assertEqual(result["content"], "recovered")
+        self.assertEqual(model.calls, 3)
+
+    def test_exhausted_transient_retries_exit_cleanly(self):
+        class AlwaysTimeout:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                raise TimeoutError("still timing out")
+
+        model = AlwaysTimeout()
+        agent = BaseAgent(
+            model=model,
+            tools=[],
+            model_max_retries=3,
+            model_retry_base_delay_sec=0.01,
+            model_retry_max_delay_sec=0.02,
+        )
+        agent.max_loop_count = 1
+
+        with patch("clu.resilience.time.sleep", return_value=None):
+            result = agent.run("hello")
+
+        self.assertEqual(result["role"], "exit")
+        self.assertIn("TimeoutError", result["content"])
+        self.assertEqual(model.calls, 3)
+
     def test_system_prompt_is_general_and_evidence_oriented(self):
         model = FakeModel([{"role": "assistant", "content": "done"}])
         agent = BaseAgent(model=model, tools=[])
@@ -259,8 +328,10 @@ class BaseAgentTest(unittest.TestCase):
             for message in agent.context.messages()
             if message["role"] == "user"
             and (
-                "Contract register" in message["content"]
-                or "open-ended or under-researched" in message["content"]
+                "open-ended or under-researched" in message["content"]
+                or "expected-versus-observed" in message["content"]
+                or "inspect the work with tools" in message["content"]
+                or "test pass counts" in message["content"]
             )
         ]
         self.assertGreaterEqual(len(nudge_contents), 1)

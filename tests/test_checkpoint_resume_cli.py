@@ -70,6 +70,7 @@ payload = cli.run_task_command(args, cli.build_display("plain", False))
 print(json.dumps(payload))
 '''
             env = os.environ.copy()
+            env.pop("CLU_ROOT", None)
             env["PYTHONPATH"] = str(repo / "src")
             completed = subprocess.run(
                 [sys.executable, "-c", script], cwd=cwd, env=env,

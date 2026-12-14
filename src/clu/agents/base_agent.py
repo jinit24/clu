@@ -12,6 +12,7 @@ from clu.agents.task_policy import (
 )
 from clu.context import InMemoryContext
 from clu.prompts import BASE_AGENT_SYSTEM_PROMPT
+from clu.resilience import call_with_retries, is_transient_error
 from clu.tools.registry import ToolRegistry
 
 
@@ -26,6 +27,9 @@ class BaseAgent:
         system_prompt: str = BASE_AGENT_SYSTEM_PROMPT,
         tool_directory: str | None = None,
         max_early_exit_nudges: int = 3,
+        model_max_retries: int = 5,
+        model_retry_base_delay_sec: float = 1.0,
+        model_retry_max_delay_sec: float = 60.0,
     ):
         self.model = model
         self.tool_registry = ToolRegistry(tools, directory=tool_directory)
@@ -41,6 +45,11 @@ class BaseAgent:
         self.loop_count = 0
         self.max_loop_count = 5
         self.max_early_exit_nudges = max_early_exit_nudges
+        # Outer retries around each model turn so a single timeout/5xx does not
+        # kill a long multi-step run. Nested with OpenAIModel's own retries.
+        self.model_max_retries = model_max_retries
+        self.model_retry_base_delay_sec = model_retry_base_delay_sec
+        self.model_retry_max_delay_sec = model_retry_max_delay_sec
         self._active_task = ""
         self._early_exit_nudges = 0
 
@@ -55,23 +64,61 @@ class BaseAgent:
         self.loop_count = 0
         self._active_task = task
         self._early_exit_nudges = 0
-        self.add_to_context(
-            {
-                "role": "system",
-                "content": self.system_prompt,
-            },
-            {"role": "user", "content": task},
-        )
-        self._replay_crash_lesson()
-
         result: dict | list[dict] = {}
-        while self.loop_count < self.max_loop_count:
-            if self.cost_usd >= self.max_cost_usd:
-                return {"role": "exit", "content": "CostLimitExceeded", "cost_usd": self.cost_usd}
-            result = self.step()
-            if isinstance(result, dict):
-                return result
-        return {"role": "exit", "content": "MaxLoopCountExceeded", "result": result}
+        try:
+            self.add_to_context(
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": task},
+            )
+            self._replay_crash_lesson()
+            while self.loop_count < self.max_loop_count:
+                if self.cost_usd >= self.max_cost_usd:
+                    result = {"role": "exit", "content": "CostLimitExceeded", "cost_usd": self.cost_usd}
+                    break
+                result = self.step()
+                if isinstance(result, dict):
+                    break
+            else:
+                result = {"role": "exit", "content": "MaxLoopCountExceeded", "result": result}
+        except Exception as error:
+            result = {"role": "exit", "content": f"Run failed ({type(error).__name__}): {error}"}
+            self._record_failure(result, error)
+        if isinstance(result, dict) and result.get("role") == "exit":
+            self._save_checkpoint()
+        return result
+
+    def _record_failure(self, result: dict, error: Exception) -> None:
+        """Best-effort error transcript/crash record; preserve the live exception."""
+        try:
+            messages = self.context.messages()
+            if not messages or messages[-1] != result:
+                self.add_to_context(result)
+        except Exception as save_error:
+            self.logger.error("Could not save error to conversation: %s", save_error)
+        try:
+            session_path = getattr(self.context, "path", None)
+            record_crash(
+                tool="agent",
+                command=self._active_task or None,
+                error=f"{type(error).__name__}: {error}",
+                traceback=traceback.format_exc(),
+                cwd=self._repo_root(),
+                session=str(session_path) if session_path is not None else None,
+            )
+        except Exception as save_error:
+            self.logger.error("Could not save crash report: %s", save_error)
+
+    def _save_checkpoint(self) -> None:
+        store = getattr(self, "checkpoint_store", None)
+        if store is None:
+            return
+        try:
+            checkpoint, cost = store.update(self.model, self.context.messages(), store.load())
+            self.cost_usd += cost
+        except Exception as exc:
+            # The transcript remains the source of truth even if optional
+            # model-generated checkpointing is unavailable.
+            self.logger.warning("Could not update session checkpoint: %s", exc)
 
     def _repo_root(self) -> str | None:
         for tool in self.tools:
@@ -82,7 +129,25 @@ class BaseAgent:
 
     def step(self) -> dict | list[dict]:
         """Query the LM, execute actions."""
-        model_call_response = self.query()
+        try:
+            model_call_response = self.query()
+        except Exception as error:
+            model_call_response = {
+                "role": "exit",
+                "content": f"Model call failed ({type(error).__name__}): {error}",
+            }
+            self._record_failure(model_call_response, error)
+        if isinstance(model_call_response, dict) and model_call_response.get("role") == "exit":
+            self.logger.error("Agent stopped cleanly: %s", model_call_response.get("content", "unknown error"))
+            return model_call_response
+        try:
+            return self._process_model_response(model_call_response)
+        except Exception as error:
+            failure = {"role": "exit", "content": f"Agent step failed ({type(error).__name__}): {error}"}
+            self._record_failure(failure, error)
+            return failure
+
+    def _process_model_response(self, model_call_response: dict) -> dict | list[dict]:
         repo_root = self._repo_root()
         if model_call_response.get("tool_calls"):
             block = code_edit_before_register_reason(
@@ -90,6 +155,7 @@ class BaseAgent:
                 model_call_response.get("tool_calls", []),
                 self.context.messages(),
                 repo_root=repo_root,
+                tool_call_history=self.tool_call_history,
                 nudge_count=self._early_exit_nudges,
                 max_nudges=self.max_early_exit_nudges,
             )
@@ -103,19 +169,21 @@ class BaseAgent:
                 nudge = {"role": "user", "content": nudge_text}
                 self.add_to_context(nudge)
                 self.logger.info(
-                    "Blocked source edit before contract register (%s)", block
+                    "Blocked source edit (%s)", block
                 )
                 return [*blocked, nudge]
             return self.execute_tool_calls(model_call_response)
-        reason = premature_finish_reason(
-            self._active_task,
-            model_call_response,
-            self.tool_call_history,
-            messages=self.context.messages(),
-            repo_root=repo_root,
-            nudge_count=self._early_exit_nudges,
-            max_nudges=self.max_early_exit_nudges,
-        )
+        reason = None
+        if model_call_response.get("role") != "exit":
+            reason = premature_finish_reason(
+                self._active_task,
+                model_call_response,
+                self.tool_call_history,
+                messages=self.context.messages(),
+                repo_root=repo_root,
+                nudge_count=self._early_exit_nudges,
+                max_nudges=self.max_early_exit_nudges,
+            )
         if reason:
             self._early_exit_nudges += 1
             nudge = {"role": "user", "content": nudge_for_reason(reason)}
@@ -158,10 +226,30 @@ class BaseAgent:
         if self.compactor is not None:
             messages = self.compactor.compact(messages)
             self.cost_usd += self.compactor.cost_usd
-        message = self.model.call(messages, **kwargs)
+
+        def _call_model() -> dict:
+            return self.model.call(messages, **kwargs)
+
+        message = call_with_retries(
+            _call_model,
+            max_attempts=self.model_max_retries,
+            base_delay_sec=self.model_retry_base_delay_sec,
+            max_delay_sec=self.model_retry_max_delay_sec,
+            is_retryable=is_transient_error,
+            on_retry=self._log_model_retry,
+        )
         self.cost_usd += message.get("extra", {}).get("cost_usd", 0.0)
         self.add_to_context(message)
         return message
+
+    def _log_model_retry(self, error: BaseException, attempt: int, delay: float) -> None:
+        self.logger.warning(
+            "Transient model failure (%s); retry %s/%s in %.1fs",
+            type(error).__name__,
+            attempt,
+            self.model_max_retries - 1,
+            delay,
+        )
 
     def tool_schemas(self) -> list[dict]:
         """Return native model tool schemas exposed by configured tools."""

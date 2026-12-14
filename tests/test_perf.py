@@ -68,6 +68,7 @@ class PerfRecordTest(unittest.TestCase):
                     "input_tokens": 21,
                     "output_tokens": 4,
                     "reasoning_tokens": 15,
+                    "output_chars": 2,
                     "tool_calls": ["bash", "web_search"],
                 },
             )
@@ -86,8 +87,9 @@ class PerfRecordTest(unittest.TestCase):
             event = json.loads(path.read_text().strip())
             self.assertFalse(event["ok"])
             self.assertEqual(event["name"], "bash")
-            self.assertEqual(event["attrs"]["preview"], "explode-now")
-            self.assertEqual(event["attrs"]["error"], "RuntimeError")
+            self.assertNotIn("preview", event["attrs"])
+            self.assertEqual(event["attrs"]["argument_count"], 1)
+            self.assertEqual(event["attrs"]["error_type"], "RuntimeError")
 
     def test_a_log_write_failure_does_not_change_the_call_result(self):
         recorder = JsonlRecorder(Path("/no/such/dir/events.jsonl"), run="a1b2")
@@ -126,7 +128,7 @@ class PerfReportTest(unittest.TestCase):
                 "run": "a1b2",
                 "pid": 9,
                 "attrs": {
-                    "preview": "python3 -m unittest",
+                    "argument_count": 1,
                     "output_chars": 40,
                     "exit_code": 0,
                 },
@@ -138,7 +140,7 @@ class PerfReportTest(unittest.TestCase):
                 "ok": False,
                 "run": "a1b2",
                 "pid": 9,
-                "attrs": {"preview": "rm -rf /", "error": "TimeoutExpired"},
+                "attrs": {"argument_count": 1, "error_type": "TimeoutExpired"},
             },
         ]
 
@@ -152,11 +154,11 @@ class PerfReportTest(unittest.TestCase):
                     "",
                     "Slowest calls",
                     "8.0s  model.call  run=a1b2 pid=9  model=gpt-6-luna messages=4 input_chars=1000 reasoning_tokens=500 tool_calls=bash",
-                    "2.0s  bash        run=a1b2 pid=9  preview=python3 -m unittest output_chars=40 exit_code=0",
-                    "100ms  bash        run=a1b2 pid=9  preview=rm -rf / error=TimeoutExpired",
+                    "2.0s  bash        run=a1b2 pid=9  argument_count=1 exit_code=0 output_chars=40",
+                    "100ms  bash        run=a1b2 pid=9  argument_count=1 error_type=TimeoutExpired",
                     "",
                     "Failures",
-                    "100ms  bash        run=a1b2 pid=9  preview=rm -rf / error=TimeoutExpired",
+                    "100ms  bash        run=a1b2 pid=9  argument_count=1 error_type=TimeoutExpired",
                     "",
                 ]
             ),
@@ -213,7 +215,8 @@ class PerfDefaultTest(unittest.TestCase):
             self.assertEqual([event["name"] for event in events], ["model.call", "bash"])
             self.assertEqual(events[0]["attrs"]["messages"], 1)
             self.assertEqual(events[0]["attrs"]["input_chars"], 35)
-            self.assertEqual(events[1]["attrs"]["preview"], "printf ok")
+            self.assertNotIn("preview", events[1]["attrs"])
+            self.assertEqual(events[1]["attrs"]["argument_count"], 1)
             self.assertEqual(events[1]["attrs"]["exit_code"], 0)
             self.assertGreater(events[1]["attrs"]["output_chars"], 0)
 
@@ -230,3 +233,16 @@ class PerfDefaultTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_tool_events_are_namespaced_and_structured_failure_is_counted(tmp_path, monkeypatch):
+    import json
+    from clu.perf import JsonlRecorder, time_tool
+
+    monkeypatch.setenv("CLU_PERF_RUN", "test-run")
+    log = JsonlRecorder(tmp_path / "events.jsonl", "test-run")
+    result = time_tool(log, "shell", {}, lambda: {"ok": False, "error": "failed"})
+    assert result["ok"] is False
+    event = json.loads((tmp_path / "events.jsonl").read_text().splitlines()[0])
+    assert event["name"] == "shell"
+    assert event["ok"] is False

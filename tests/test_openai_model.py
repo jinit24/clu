@@ -449,6 +449,88 @@ class OpenAIModelTest(unittest.TestCase):
         self.assertEqual(result["tool_calls"][0]["args"]["command"], "ls")
         self.assertEqual(result["tool_calls"][0]["call_id"], "call_1")
 
+    def test_streaming_connection_reset_retries_before_callbacks_escape(self):
+        class StreamingResponses:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **kwargs):
+                self.calls += 1
+                attempt = self.calls
+
+                def events():
+                    if attempt == 1:
+                        class APIConnectionError(Exception):
+                            pass
+                        raise APIConnectionError("connection reset")
+                    yield {"type": "response.completed", "response": {"output_text": "ok"}}
+
+                return events()
+
+        client = type("Client", (), {})()
+        client.responses = StreamingResponses()
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}], on_status=lambda _: None)
+
+        self.assertEqual(result["content"], "ok")
+        self.assertEqual(client.responses.calls, 2)
+
+    def test_streaming_server_error_without_status_retries(self):
+        class StreamingResponses:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **kwargs):
+                self.calls += 1
+                attempt = self.calls
+
+                def events():
+                    if attempt == 1:
+                        class APIError(Exception):
+                            pass
+                        raise APIError(
+                            "An error occurred while processing your request. "
+                            "You can retry your request."
+                        )
+                    yield {"type": "response.completed", "response": {"output_text": "ok"}}
+
+                return events()
+
+        client = type("Client", (), {})()
+        client.responses = StreamingResponses()
+        model = OpenAIModel(model="test-model", client=client)
+
+        result = model.call([{"role": "user", "content": "hi"}], on_status=lambda _: None)
+
+        self.assertEqual(result["content"], "ok")
+        self.assertEqual(client.responses.calls, 2)
+
+    def test_streaming_client_error_is_not_retried(self):
+        class StreamingResponses:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **kwargs):
+                self.calls += 1
+
+                def events():
+                    class APIError(Exception):
+                        status_code = 400
+                    raise APIError("invalid request")
+
+                return events()
+
+        client = type("Client", (), {})()
+        client.responses = StreamingResponses()
+        model = OpenAIModel(model="test-model", client=client)
+
+        with self.assertRaises(Exception) as raised:
+            model.call([{"role": "user", "content": "hi"}], on_status=lambda _: None)
+
+        self.assertEqual(type(raised.exception).__name__, "APIError")
+        self.assertEqual(client.responses.calls, 1)
+
     def test_missing_api_key_names_expected_environment_variable(self):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValueError, "CLU_OPENAI_API_KEY"):

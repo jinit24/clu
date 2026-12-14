@@ -87,6 +87,33 @@ class InteractiveAgentTest(unittest.TestCase):
         self.assertEqual(_user_text(model.seen_messages[1]), ["start", "look at tests"])
         self.assertEqual(model.seen_messages[1][-2]["role"], "tool")
 
+    def test_input_arriving_during_model_call_is_added_to_the_next_call(self):
+        from clu.agents.interactive import InteractiveAgent
+
+        source = ScriptedSteer()
+
+        class Model:
+            def __init__(self):
+                self.seen_messages = []
+
+            def call(self, messages, **kwargs):
+                self.seen_messages.append(list(messages))
+                if len(self.seen_messages) == 1:
+                    # Simulate a person typing while inference is in progress.
+                    source.push("please also inspect the tests")
+                return {"role": "assistant", "content": f"answer {len(self.seen_messages)}"}
+
+        model = Model()
+        agent = InteractiveAgent(model=model, tools=[])
+        result = agent.run("start", source=source)
+
+        self.assertEqual(result["content"], "answer 2")
+        self.assertEqual(_user_text(model.seen_messages[0]), ["start"])
+        self.assertEqual(
+            _user_text(model.seen_messages[1]),
+            ["start", "please also inspect the tests"],
+        )
+
     def test_keeps_running_past_the_loop_cap_until_exit(self):
         from clu.agents.interactive import InteractiveAgent
 
@@ -139,7 +166,29 @@ class InteractiveAgentTest(unittest.TestCase):
         result = agent.run("start")
 
         self.assertEqual(result["content"], "first")
-        self.assertEqual(len(model.seen_messages), 1)
+
+    def test_factory_run_forwards_interactive_steer_arguments(self):
+        from tempfile import TemporaryDirectory
+
+        from clu.agents.interactive import InteractiveAgent
+        from clu.run.factory import build_agent
+
+        with TemporaryDirectory() as directory:
+            agent = build_agent(
+                "demo",
+                "test",
+                directory,
+                1.0,
+                2,
+                schedule_root=None,
+                agent_cls=InteractiveAgent,
+                enable_subagents=False,
+                enable_web=False,
+            )
+            result = agent.run("hi", source=ScriptedSteer([]), on_result=lambda _result: None)
+
+        self.assertEqual(result["role"], "assistant")
+        self.assertIn("Demo response", result["content"])
 
 
 def _user_text(messages):

@@ -1,8 +1,5 @@
-import tempfile
 import unittest
-from pathlib import Path
 
-from clu.agents.contract_graph import save_contract_graph
 from clu.agents.task_policy import (
     code_edit_before_register_reason,
     contract_register_present,
@@ -52,7 +49,7 @@ class TaskPolicyTests(unittest.TestCase):
                 task=task,
             )
         )
-        self.assertFalse(
+        self.assertTrue(
             contract_register_present(
                 [{"role": "assistant", "content": "## Contract register\n- one row\n"}],
                 task=task,
@@ -78,6 +75,30 @@ class TaskPolicyTests(unittest.TestCase):
             max_nudges=3,
         )
         self.assertEqual(reason, "edit_before_register")
+
+    def test_allows_production_edit_after_register(self):
+        task = "Fix all repository discoverable bugs."
+        reason = code_edit_before_register_reason(
+            task,
+            [{"name": "bash", "args": {"command": "sed -i 's/a/b/' src/foo.py"}}],
+            [{"role": "assistant", "content": _REGISTER}],
+            nudge_count=0,
+            max_nudges=3,
+        )
+        self.assertIsNone(reason)
+
+    def test_open_ended_hunt_rejects_finish_after_few_tool_calls(self):
+        task = "Find as many bugs as you can and fix them."
+        history = [{"name": "bash", "args": {"command": "rg bug src"}, "content": "ok"}] * 5
+        reason = premature_finish_reason(
+            task,
+            {"role": "assistant", "content": "No clear bugs found yet."},
+            history,
+            messages=[{"role": "assistant", "content": _REGISTER}],
+            nudge_count=0,
+            max_nudges=3,
+        )
+        self.assertEqual(reason, "early_open_ended")
 
     def test_simple_question_skips_research_gate(self):
         self.assertFalse(needs_in_repo_research("What is 2+2?"))
@@ -143,8 +164,8 @@ class TaskPolicyTests(unittest.TestCase):
         history = [
             {"name": "bash", "args": {"command": "sed -i 's/a/b/' src/core.py"}, "content": "ok"},
             {"name": "bash", "args": {"command": "sed -i 's/a/b/' src/types.py"}, "content": "ok"},
-            {"name": "bash", "args": {"command": "sed -i 's/a/b/' src/parser.py"}, "content": "ok"},
-        ] + [{"name": "bash", "args": {"command": "rg foo"}, "content": "ok"}] * 8
+            {"name": "bash", "args": {"command": "rg Path src"}, "content": "ok"},
+        ] * 3
         messages = [{"role": "assistant", "content": _REGISTER}]
         reason = premature_finish_reason(
             task,
@@ -162,130 +183,6 @@ class TaskPolicyTests(unittest.TestCase):
             max_nudges=3,
         )
         self.assertIsNone(reason)
-
-    def test_closed_graph_does_not_end_a_thin_hunt(self):
-        task = "Fix all discoverable bugs."
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        graph = {
-            "schema_version": 1,
-            "sources": [],
-            "areas": [],
-            "relations": [],
-            "contracts": [
-                {
-                    "id": f"proposal.{i}",
-                    "statement": f"Behavior {i} must remain compatible.",
-                    "status": "proposed",
-                    "confidence": "inferred",
-                    "evidence": [{"path": "README.md", "line": i, "excerpt": "must"}],
-                    "verdict": "holds",
-                }
-                for i in range(1, 4)
-            ],
-        }
-        save_contract_graph(root / ".clu" / "contract-graph.json", graph)
-        messages = [{"role": "assistant", "content": _REGISTER}]
-        history = [
-            {"name": "bash", "args": {"command": "sed -i 's/a/b/' src/click/types.py"}, "content": "ok"}
-        ] + [{"name": "bash", "args": {"command": "rg Path src"}, "content": "ok"}] * 10
-        reason = premature_finish_reason(
-            task,
-            {"role": "assistant", "content": "All cited contracts hold. Closure reports closed."},
-            history,
-            messages=messages,
-            repo_root=str(root),
-            nudge_count=0,
-            max_nudges=3,
-        )
-        self.assertEqual(reason, "thin_hunt")
-
-    def test_remaining_candidates_do_not_excuse_zero_production_edits(self):
-        task = "Fix all discoverable bugs."
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        graph = {
-            "schema_version": 1,
-            "sources": [],
-            "areas": [],
-            "relations": [],
-            "contracts": [
-                {
-                    "id": f"proposal.{i}",
-                    "statement": f"Behavior {i} must remain compatible.",
-                    "status": "proposed",
-                    "confidence": "inferred",
-                    "evidence": [{"path": "README.md", "line": i, "excerpt": "must"}],
-                    "verdict": "holds",
-                }
-                for i in range(1, 4)
-            ],
-        }
-        save_contract_graph(root / ".clu" / "contract-graph.json", graph)
-        reason = premature_finish_reason(
-            task,
-            {
-                "role": "assistant",
-                "content": (
-                    "Remaining candidates are unconfirmed and blocked by missing "
-                    "in-repo expected-behavior statements. No source changes."
-                ),
-            },
-            [{"name": "bash", "args": {"command": "rg Path src"}, "content": "ok"}] * 10,
-            messages=[{"role": "assistant", "content": _REGISTER}],
-            repo_root=str(root),
-            nudge_count=0,
-            max_nudges=3,
-        )
-        self.assertEqual(reason, "thin_hunt")
-
-    def test_open_graph_is_not_the_hunt_stop_bit(self):
-        task = "Fix all discoverable bugs."
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        graph = {
-            "schema_version": 1,
-            "sources": [],
-            "areas": [],
-            "relations": [],
-            "contracts": [
-                {
-                    "id": f"proposal.{i}",
-                    "statement": f"Behavior {i} must remain compatible.",
-                    "status": "proposed",
-                    "confidence": "inferred",
-                    "evidence": [{"path": "README.md", "line": i, "excerpt": "must"}],
-                    "verdict": "open",
-                }
-                for i in range(1, 4)
-            ],
-        }
-        save_contract_graph(root / ".clu" / "contract-graph.json", graph)
-        history = [
-            {"name": "bash", "args": {"command": f"sed -i 's/a/b/' src/mod{i}.py"}, "content": "ok"}
-            for i in range(1, 4)
-        ] + [{"name": "bash", "args": {"command": "rg foo"}, "content": "ok"}] * 8
-        messages = [{"role": "assistant", "content": _REGISTER}]
-        self.assertIsNone(
-            premature_finish_reason(
-                task,
-                {
-                    "role": "assistant",
-                    "content": (
-                        "Fixed three contract mismatches. Remaining candidates in cli/ "
-                        "were left unfixed because pytest is missing."
-                    ),
-                },
-                history,
-                messages=messages,
-                repo_root=str(root),
-                nudge_count=0,
-                max_nudges=3,
-            )
-        )
 
     def test_counts_production_paths_from_mutating_bash(self):
         history = [

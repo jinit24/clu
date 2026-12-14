@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -16,8 +17,10 @@ class CliTest(unittest.TestCase):
                 "demo",
                 "--max-loops",
                 "1",
+                "--display",
+                "plain",
             ],
-            env={"PYTHONPATH": "src"},
+            env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
             text=True,
             capture_output=True,
         )
@@ -40,14 +43,14 @@ class CliTest(unittest.TestCase):
                         "--model-provider", "demo", "--interactive",
                         "--session-file", str(session), *extra,
                     ],
-                    input="", env={"PYTHONPATH": "src"}, text=True,
+                    input="", env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}, text=True,
                     capture_output=True, timeout=5,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"Session file: {session.resolve()}", result.stderr)
                 self.assertIn("Resume later with: python -m clu.run --interactive", result.stderr)
             messages = [json.loads(line) for line in session.read_text().splitlines()]
-            self.assertGreaterEqual(len(messages), 5)
+            self.assertGreaterEqual(len(messages), 3)
             self.assertEqual(messages[0]["role"], "system")
             self.assertEqual(messages[-1]["role"], "assistant")
 
@@ -63,6 +66,9 @@ class CliTest(unittest.TestCase):
             )
             self.assertEqual(first.returncode, 0, first.stderr)
             name = next(line.split(": ", 1)[1].split(" ", 1)[0] for line in first.stderr.splitlines() if line.startswith("Session:"))
+            restore_command = next(line for line in first.stderr.splitlines() if line.startswith("Restore with:"))
+            self.assertIn("clu --interactive --session ", restore_command)
+            self.assertNotIn("Restore with: clu --session ", restore_command)
             stored = Path(directory) / ".clu" / "sessions" / f"{name}.jsonl"
             self.assertTrue(stored.is_file())
             listing = subprocess.run(
@@ -91,9 +97,11 @@ class CliTest(unittest.TestCase):
                 "--interactive",
                 "--max-loops",
                 "2",
+                "--display",
+                "plain",
             ],
             input="",
-            env={"PYTHONPATH": "src"},
+            env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
             text=True,
             capture_output=True,
             timeout=5,

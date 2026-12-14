@@ -124,7 +124,7 @@ def run_task_command(args, display) -> dict:
     elif args.interactive and not args.session_file:
         session_name, context = store.create(args.task)
         print(f"Session: {session_name} (saved in {store.directory})", file=sys.stderr, flush=True)
-        print(f"Restore with: clu --session {shlex.quote(session_name)} Continue", file=sys.stderr, flush=True)
+        print(f"Restore with: clu --interactive --session {shlex.quote(session_name)} Continue", file=sys.stderr, flush=True)
     else:
         context = JsonlContext(args.session_file, resume=args.resume_file) if args.session_file else None
     if context is not None and session_name is None:
@@ -182,7 +182,7 @@ def run_task_command(args, display) -> dict:
         "tool_calls": agent.tool_call_history,
         "turns_shown": shown["turns"] > 0,
         "resume_command": (
-            f"clu --session {shlex.quote(session_name)} Continue"
+            f"clu --interactive --session {shlex.quote(session_name)} Continue"
             if session_name else None
         ),
     }

@@ -27,6 +27,21 @@ class CodebaseWorkflowPromptTests(unittest.TestCase):
             with self.subTest(guidance=guidance):
                 self.assertIn(guidance, BASE_AGENT_SYSTEM_PROMPT)
 
+    def test_specific_coding_issues_use_a_focused_reproduce_fix_verify_loop(self):
+        prompt = BASE_AGENT_SYSTEM_PROMPT
+        for phrase in (
+            "For a specific coding issue or feature request",
+            "inspect the relevant implementation, callers, and nearby tests",
+            "Reproduce the reported problem or establish a baseline",
+            "smallest complete change",
+            "add a regression test",
+            "Run the narrowest relevant test first",
+            "Review the final diff",
+            "verify the user-visible behavior",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prompt)
+
     def test_sweep_guidance_preserves_user_work_and_requires_bounded_search(self):
         self.assertIn("Preserve existing user changes", BASE_AGENT_SYSTEM_PROMPT)
         self.assertIn("exclude generated/vendor directories", BASE_AGENT_SYSTEM_PROMPT)
@@ -43,10 +58,11 @@ class CodebaseWorkflowPromptTests(unittest.TestCase):
         self.assertIn("adversarial check", prompt)
         self.assertIn("Prefer in-repo sources", prompt)
         self.assertIn("One mismatch plus a register dump is not done", prompt)
-        self.assertIn("## Contract register", prompt)
+        self.assertIn("working register", prompt)
         self.assertIn("regression guards only", prompt)
-        self.assertIn("not a stop condition", prompt)
-        self.assertIn("filling verdicts", prompt)
+        self.assertIn("not a completion gate", prompt)
+        self.assertIn("continued contradiction search", prompt)
+        self.assertIn("a probe failure is not the only valid evidence", prompt)
         # No golden-task or SWE-sweep overfitting.
         for leak in (
             "singleflight",
@@ -62,6 +78,58 @@ class CodebaseWorkflowPromptTests(unittest.TestCase):
         ):
             with self.subTest(leak=leak):
                 self.assertNotIn(leak, prompt)
+
+    def test_test_gap_search_promotes_coverage_probes_and_right_sized_delegation(self):
+        prompt = BASE_AGENT_SYSTEM_PROMPT
+        for phrase in (
+            "reproducible baseline",
+            "real line and branch coverage",
+            "including child processes",
+            "Connect behavior to tests",
+            "Prioritize probes by impact, likelihood, and information gained",
+            "Assess test strength as well as coverage",
+            "Delegate broad investigations",
+            "shared baseline",
+            "non-overlapping unit",
+            "coverage or speed benefit justifies coordination cost",
+            "may execute calls sequentially",
+            "acceptance criteria",
+            "file ownership",
+            "The lead agent owns orchestration",
+            "no fixed team size",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prompt)
+        for example in (
+            "Coverage audit",
+            "Workflow/test map",
+            "Focused probe",
+            "Separate boundary review",
+        ):
+            with self.subTest(example=example):
+                self.assertIn(example, prompt)
+        self.assertIn("Do not edit files", prompt)
+        self.assertIn("Do not change code", prompt)
+        self.assertIn("do not change production code", prompt)
+        self.assertIn("exact command and output, minimal reproducer", prompt)
+
+    def test_bug_hunt_uses_three_comparison_surfaces_without_layer_gates(self):
+        prompt = BASE_AGENT_SYSTEM_PROMPT
+        for phrase in (
+            "inside a unit (L1)",
+            "between units (L2)",
+            "across the system (L3)",
+            "search lenses rather than gates",
+            "not three mandatory tests or completion gates",
+            "Docs may be incomplete or stale",
+            "caller assumptions",
+            "uncertain",
+            "mutate public-API inputs and environment conditions",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prompt)
+        self.assertIn("Existing tests are regression evidence", prompt)
+
 
 
 if __name__ == "__main__":
