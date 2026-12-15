@@ -28,6 +28,7 @@ PYTHONPATH=src python3 -m clu.evals.swesweep_cli generate swe-sweep__click \
 | `click-checked` (blocked-abuse gate) | 17 loops, ~$0.03, Path `realpath` + access on `rv` | **1 / 13**, visible OK | Harbor `jobs/2026-12-13__23-38-20`; F2P `click-0099eb6f2003`. All 163 contracts marked `holds` (new gaming) |
 | `click-harness` (graph not a stop bit) | 19 loops, ~$0.02, **empty patch** | not scored | Remaining-candidate prose skipped thin hunt with zero production edits |
 | `click-harness2` (thin hunt requires production edits) | 69 loops, ~$0.14, types + bash-complete parse | **0 / 13**, visible OK | Harbor `jobs/2026-12-13__23-55-02`. Harness kept going; edits were not hidden F2Ps |
+| `click-probes` (edit only after failing probe) | 101 loops, ~$0.18, `Choice.casefold()` complete | **0 / 13**, visible OK | Harbor `jobs/2026-12-14__00-32-18`. Probe found a unicode complete mismatch; not a hidden F2P |
 
 `click-graph` is the first hidden fail-to-pass hit on this task. Leaderboard context: best agents ≈ **4.7–8.9%** bugs resolved across 100 repos.
 

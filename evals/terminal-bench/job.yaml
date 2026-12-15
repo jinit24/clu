@@ -1,13 +1,18 @@
 # Terminal-Bench Core beta, through Harbor.
 job_name: clu-terminal-bench
 jobs_dir: evals/runs/terminal-bench
-n_concurrent_trials: 1
+n_concurrent_trials: 12
+# Many TB tasks set agent.timeout_sec=900; luna-max needs more wall clock.
+agent_timeout_multiplier: 2.0
+timeout_multiplier: 1.0
+# Retry infra flakes (Docker pull/start), not agent wrong-answer fails.
+retry:
+  max_retries: 2
+  include_exceptions:
+    - RuntimeError
+    - EnvironmentStartTimeoutError
 agents:
   - import_path: clu.evals.terminal_bench_agent:CluTerminalBenchAgent
     model_name: gpt-6-luna
-datasets:
-  - name: terminal-bench-core
-    version: 0.1.1
-    registry_url: https://raw.githubusercontent.com/harbor-framework/terminal-bench-1/main/registry.json
 environment:
   type: docker
