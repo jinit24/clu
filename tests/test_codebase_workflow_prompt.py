@@ -4,6 +4,19 @@ from clu.prompts.base_agent import BASE_AGENT_SYSTEM_PROMPT
 
 
 class CodebaseWorkflowPromptTests(unittest.TestCase):
+    def test_prompt_provides_proportionate_evidence_and_uncertainty_guidance(self):
+        for phrase in (
+            "Support material factual claims with evidence appropriate to their stakes",
+            "Prefer primary/authoritative sources",
+            "If sources conflict",
+            "Distinguish verified facts from inference",
+            "never invent sources, quotes, observations, or test results",
+            "Keep citations proportional",
+            "Do not research or add citations when they do not help",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, BASE_AGENT_SYSTEM_PROMPT)
+
     def test_repository_bug_hunts_use_an_evidence_based_search_and_test_workflow(self):
         expected_guidance = (
             "repository guidance",

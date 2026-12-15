@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
-
 from clu.context.budget import context_budget_message, estimate_tokens
 
 CLEARED_TOOL_OUTPUT = "[This tool output has been removed.]"
@@ -53,8 +51,21 @@ class ContextCompactor:
 
     def compact(self, messages: list[dict], force: bool = False) -> list[dict]:
         self.cost_usd = 0.0
-        projected = deepcopy(messages)
-        self._microcompact(projected)
+        # Most turns need no history mutation. Shallow-copy the message shells
+        # and copy only tool payloads that microcompaction actually edits;
+        # deep-copying the entire transcript on every model request scales badly.
+        indexes = [index for index, message in enumerate(messages) if _is_compactable(message)]
+        stale_indexes = indexes[: -self.tool_results_to_keep]
+        if not stale_indexes:
+            # The overwhelmingly common path has no mutation: reuse the input
+            # transcript and avoid allocating a second list of message dicts.
+            projected = messages
+        else:
+            projected = list(messages)
+            for index in stale_indexes:
+                message = dict(messages[index])
+                message["content"] = _cleared_tool_content(message.get("content"))
+                projected[index] = message
         if self._standing_text_exceeds_budget(projected):
             raise ValueError(
                 "Conversation history exceeds the model input budget even after "
@@ -71,11 +82,6 @@ class ContextCompactor:
         if note is not None:
             projected.append(note)
         return projected
-
-    def _microcompact(self, messages: list[dict]) -> None:
-        indexes = [index for index, message in enumerate(messages) if _is_compactable(message)]
-        for index in indexes[: -self.tool_results_to_keep]:
-            messages[index]["content"] = _cleared_tool_content(messages[index].get("content"))
 
     def _auto_compact(self, messages: list[dict]) -> list[dict]:
         response = self.model.call(_summary_transcript(messages))
@@ -102,7 +108,7 @@ class ContextCompactor:
         projected.append({"role": "system", "content": f"{_HANDOFF_PREFIX}\n{summary.strip()}"})
         if first_user is not None:
             projected.append(_pinned_task_message(first_user))
-        projected.extend(deepcopy(message) for message in kept_later_users)
+        projected.extend(dict(message) for message in kept_later_users)
 
         # Short recent assistant/tool tail for continuity (not the bulk history).
         if self.recent_turns_to_keep:
@@ -111,7 +117,7 @@ class ContextCompactor:
                 for message in messages
                 if message.get("role") in {"assistant", "tool"}
             ][-self.recent_turns_to_keep :]
-            projected.extend(deepcopy(message) for message in tail)
+            projected.extend(dict(message) for message in tail)
         return projected
 
     def _needs_auto_compact(self, messages: list[dict]) -> bool:
@@ -138,7 +144,7 @@ def _pinned_task_message(first_user: dict) -> dict:
     content = first_user.get("content", "")
     text = content if isinstance(content, str) else str(content)
     if text.startswith(_ORIGINAL_TASK_PREFIX):
-        return deepcopy(first_user)
+        return dict(first_user)
     return {"role": "user", "content": f"{_ORIGINAL_TASK_PREFIX}\n{text}"}
 
 

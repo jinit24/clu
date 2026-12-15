@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 DEFAULT_MAX_OUTPUT_CHARS = 100_000
+DEFAULT_TIMEOUT_SECONDS = 300
 
 
 class BashTool:
@@ -48,7 +49,7 @@ class BashTool:
     def __init__(
         self,
         cwd: str | None = None,
-        timeout_seconds: int = 60,
+        timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
         debug: bool = False,
         debug_stream=None,

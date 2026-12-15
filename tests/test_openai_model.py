@@ -219,6 +219,23 @@ class OpenAIModelTest(unittest.TestCase):
         self.assertEqual(api_input[2]["role"], "user")
         self.assertIn("Tool result from bash", api_input[2]["content"])
 
+    def test_call_rewrites_internal_exit_messages_before_the_api(self):
+        client = FakeClient({"output_text": "done"})
+        model = OpenAIModel(model="test-model", client=client)
+
+        model.call(
+            [
+                {"role": "user", "content": "task"},
+                {"role": "exit", "content": "Model call failed (APIError): spend limit"},
+            ]
+        )
+
+        api_input = client.responses.calls[0]["input"]
+        self.assertEqual([item["role"] for item in api_input], ["user", "user"])
+        self.assertIn("Internal 'exit' transcript entry", api_input[1]["content"])
+        self.assertIn("spend limit", api_input[1]["content"])
+        self.assertNotIn("exit", [item["role"] for item in api_input])
+
     def test_call_parses_json_tool_call_output(self):
         client = FakeClient(
             {

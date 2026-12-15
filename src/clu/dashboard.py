@@ -29,8 +29,19 @@ def _page(data: dict, refresh_seconds: int = 0) -> str:
       const main = next.querySelector('main');
       const status = next.querySelector('header .status');
       if (main && status) {{
+        const currentMain = document.querySelector('main');
+        const currentSearch = currentMain?.querySelector('#event-search');
+        const searchValue = currentSearch?.value ?? '';
+        const activeFilter = currentMain?.querySelector('[data-event-filter][aria-pressed="true"]')?.dataset.eventFilter ?? 'all';
         document.querySelector('main')?.replaceWith(main);
         document.querySelector('header .status')?.replaceWith(status);
+        const newSearch = main.querySelector('#event-search');
+        if (newSearch) newSearch.value = searchValue;
+        const matchingFilter = [...main.querySelectorAll('[data-event-filter]')].find(
+          button => button.dataset.eventFilter === activeFilter
+        );
+        if (matchingFilter) matchingFilter.click();
+        else main.querySelector('[data-event-filter="all"]')?.click();
       }}
     }} catch (_) {{ /* transient local server/log read failure; retry next interval */ }}
     finally {{ refreshing = false; }}

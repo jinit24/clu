@@ -97,7 +97,7 @@ class ScheduleTest(unittest.TestCase):
             schedule_root=str(self.root),
         )
 
-        expected = {"bash", "repo_bug_map", "web_search", "web_fetch", "schedule", "subagent"}
+        expected = {"bash", "repo_bug_map", "memory", "web_search", "web_fetch", "schedule", "subagent"}
         self.assertEqual(set(plain.tools), expected)
         self.assertEqual(set(scheduled.tools), expected)
         disabled = build_agent(model_provider="demo", model="gpt-4o-mini", cwd=str(self.cwd),

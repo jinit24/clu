@@ -4,7 +4,11 @@ from unittest.mock import patch
 from clu.resilience import (
     backoff_delay_sec,
     call_with_retries,
+    is_fatal_api_error,
+    is_recoverable_error,
     is_transient_error,
+    nudge_for_error,
+    recoverable_error_kind,
 )
 
 
@@ -55,6 +59,44 @@ class ResilienceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             call_with_retries(permanent, max_attempts=5)
         self.assertEqual(calls["n"], 1)
+
+    def test_classifies_recoverable_and_fatal_api_errors(self):
+        class BadRequestError(Exception):
+            status_code = 400
+
+        class AuthenticationError(Exception):
+            status_code = 401
+
+        cyber = BadRequestError(
+            "Error code: 400 - This content was flagged for possible cybersecurity risk. "
+            "If this seems wrong, try rephrasing your request. Apply for Daybreak access."
+        )
+        content = BadRequestError(
+            "Error code: 400 - Your request was rejected due to content_filter / usage policies."
+        )
+        context = BadRequestError("Error code: 400 - context_length_exceeded: prompt is too long")
+        generic_400 = BadRequestError("Error code: 400 - invalid prompt shape from prior turn")
+        schema = BadRequestError("Error code: 400 - invalid_json_schema in tools")
+        auth = AuthenticationError("invalid_api_key")
+        permanent = ValueError("simulated permanent model error")
+
+        self.assertTrue(is_recoverable_error(cyber))
+        self.assertEqual(recoverable_error_kind(cyber), "cyber_policy")
+        self.assertTrue(is_recoverable_error(content))
+        self.assertEqual(recoverable_error_kind(content), "content_policy")
+        self.assertTrue(is_recoverable_error(context))
+        self.assertEqual(recoverable_error_kind(context), "context_length")
+        self.assertTrue(is_recoverable_error(generic_400))
+        self.assertTrue(is_recoverable_error(TimeoutError("still timing out")))
+        self.assertFalse(is_recoverable_error(schema))
+        self.assertTrue(is_fatal_api_error(auth))
+        self.assertFalse(is_recoverable_error(auth))
+        self.assertFalse(is_recoverable_error(permanent))
+
+        nudge = nudge_for_error(cyber, stage="model")
+        self.assertIn("cyber/safety policy", nudge)
+        self.assertIn("rephrase", nudge.lower())
+        self.assertIn("cybersecurity risk", nudge)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", default=None)
     parser.add_argument("--mcp-config", default=None, help="JSON MCP stdio server config (or set CLU_MCP_CONFIG); servers execute with your OS permissions")
     parser.add_argument("--max-loops", type=int, default=5)
-    parser.add_argument("--max-cost", type=float, default=1.0)
+    parser.add_argument("--max-cost", type=float, default=None, help="Stop after this USD spend (unlimited by default)")
     parser.add_argument("--schedule-root", default="schedules", help="Directory for scheduled jobs (default: ./schedules); set empty to disable scheduling")
     parser.add_argument("--session-file", default=None, help="Persist conversation messages as JSONL (advanced; use --session for named repo-local sessions)")
     parser.add_argument("--session", default=None, help="Resume a named session stored under .clu/sessions")

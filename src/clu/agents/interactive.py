@@ -41,6 +41,8 @@ class InteractiveAgent(BaseAgent):
                 self.add_to_context({"role": "user", "content": task})
         elif task:
             self.add_to_context({"role": "user", "content": task})
+        if not resuming:
+            self._load_agent_memory()
         self._replay_crash_lesson()
         source = source if source is not None else StdinSteer()
         if not resuming and getattr(self, "checkpoint_store", None) is not None:
@@ -48,7 +50,7 @@ class InteractiveAgent(BaseAgent):
         waiting_for_user = False
         result: dict | list = {}
         while True:
-            if self.cost_usd >= self.max_cost_usd:
+            if self.max_cost_usd is not None and self.cost_usd >= self.max_cost_usd:
                 self._save_checkpoint()
                 # Return the standard terminal status so the CLI reports why
                 # the interactive session stopped, even after an answer.
@@ -98,8 +100,38 @@ class InteractiveAgent(BaseAgent):
         for line in lines:
             command = line.strip()
             if command == "/help":
-                print("Commands: /help, /status, /diff, /compact, /checkpoint, /save, /resume [query], /new, /exit", file=sys.stderr)
+                print("Commands: /help, /status, /diff, /details [number], /feedback [text] [--fix], /compact, /checkpoint, /save, /resume [query], /new, /exit", file=sys.stderr)
                 print("Resume from another terminal with: clu --resume-session [query]", file=sys.stderr)
+            elif command == "/details" or command.startswith("/details "):
+                display = getattr(self, "terminal_display", None)
+                if display is None:
+                    print("Details are only available in terminal display mode.", file=sys.stderr)
+                else:
+                    display.show_details(command[len("/details"):].strip())
+            elif command == "/feedback" or command.startswith("/feedback "):
+                feedback = command[len("/feedback"):].strip()
+                fix = feedback.endswith(" --fix")
+                if fix:
+                    feedback = feedback[:-6].rstrip()
+                if not feedback:
+                    try:
+                        feedback = input("Feedback (blank cancels): ").strip()
+                    except EOFError:
+                        feedback = ""
+                if feedback:
+                    from clu.feedback import FeedbackStore
+                    store = FeedbackStore(self._feedback_directory())
+                    item = store.add(feedback, session=getattr(self.context, "path", None))
+                    print(f"Feedback saved: {item['id']} ({store.path})", file=sys.stderr)
+                    if fix:
+                        subagent = next((t for t in self.tools if getattr(t, "name", None) == "subagent"), None)
+                        if subagent is None:
+                            print("No sub-agent configured; feedback remains saved.", file=sys.stderr)
+                        else:
+                            result = subagent.call({"task": self._feedback_fix_task(item)})
+                            print("Sub-agent result:\n" + str(result), file=sys.stderr)
+                else:
+                    print("Feedback cancelled.", file=sys.stderr)
             elif command == "/status":
                 print(f"Loops this run: {self.loop_count}; cost: ${self.cost_usd:.4f}; tools: {len(self.tool_call_history)}", file=sys.stderr)
             elif command in {"/checkpoint", "/save"}:
@@ -139,6 +171,22 @@ class InteractiveAgent(BaseAgent):
             else:
                 kept.append(line)
         return kept
+
+    def _feedback_directory(self):
+        from pathlib import Path
+        cwd = next((getattr(tool, "cwd", None) for tool in self.tools if getattr(tool, "cwd", None)), os.getcwd())
+        root = Path(cwd).expanduser().resolve()
+        while not (root / ".git").exists() and root.parent != root:
+            root = root.parent
+        return root / ".clu" / "feedback"
+
+    @staticmethod
+    def _feedback_fix_task(item: dict) -> str:
+        return (
+            "Address the following user feedback as a small, focused fix. Inspect and reproduce it if possible, "
+            "make a minimal code and regression-test change, run focused checks, and report paths and evidence. "
+            "Do not commit, push, or perform destructive unrelated changes.\n\nFeedback:\n" + item["text"]
+        )
 
     def _run_git_diff(self) -> None:
         cwd = next((getattr(tool, "cwd", None) for tool in self.tools if getattr(tool, "cwd", None)), os.getcwd())

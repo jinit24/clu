@@ -4,6 +4,7 @@ from unittest.mock import Mock
 from clu.agents.base_agent import BaseAgent
 from clu.agents.subagent import SubagentTool
 from clu.tools.bash import BashTool
+from clu.prompts.subagent import SUBAGENT_SYSTEM_PROMPT
 
 
 class SubagentToolTests(unittest.TestCase):
@@ -23,6 +24,71 @@ class SubagentToolTests(unittest.TestCase):
         self.assertEqual(result["cost_usd"], 0.02)
         self.assertIn("src/a.py", result["result"]["content"])
         self.assertEqual(tool.call({"task": "another"})["status"], "limit_reached")
+
+    def test_parent_can_challenge_same_child_with_retained_context(self):
+        child = Mock()
+        child.run.return_value = {"role": "assistant", "content": "likely bug"}
+        child.continue_run.return_value = {"role": "assistant", "content": "reproduced at src/a.py:8"}
+        child.cost_usd = 0.02
+        child.loop_count = 1
+        tool = SubagentTool(lambda: child)
+
+        first = tool.call({"task": "investigate"})
+        second = tool.call({"session_id": first["session_id"], "task": "show a minimal reproduction"})
+
+        child.run.assert_called_once_with("investigate")
+        child.continue_run.assert_called_once_with("show a minimal reproduction", max_steps=3)
+        self.assertEqual(second["result"]["content"], "reproduced at src/a.py:8")
+        self.assertEqual(second["followups_remaining"], 1)
+        self.assertEqual(tool.calls, 1)
+
+    def test_followup_round_and_step_limits_are_enforced(self):
+        child = Mock()
+        child.run.return_value = {"role": "assistant", "content": "first"}
+        child.continue_run.return_value = {"role": "assistant", "content": "followup"}
+        child.cost_usd = 0.0
+        child.loop_count = 1
+        tool = SubagentTool(lambda: child, max_followup_rounds=1, max_followup_steps=2)
+        first = tool.call({"task": "inspect"})
+        session_id = first["session_id"]
+
+        self.assertEqual(tool.call({"session_id": session_id, "task": "verify"})["status"], "completed")
+        limited = tool.call({"session_id": session_id, "task": "verify again"})
+        self.assertEqual(limited["status"], "followup_limit_reached")
+        child.continue_run.assert_called_once_with("verify", max_steps=2)
+
+    def test_unknown_session_does_not_create_a_child(self):
+        factory = Mock()
+        tool = SubagentTool(factory)
+        result = tool.call({"session_id": "not-real", "task": "verify"})
+        self.assertEqual(result["status"], "error")
+        factory.assert_not_called()
+
+    def test_followup_cost_is_incremental_and_total_budget_stops_more_calls(self):
+        child = Mock()
+        child.run.return_value = {"role": "assistant", "content": "first"}
+        child.continue_run.side_effect = lambda *a, **k: (
+            setattr(child, "cost_usd", 0.03) or {"role": "assistant", "content": "checked"}
+        )
+        child.cost_usd = 0.02
+        child.max_cost_usd = 0.05
+        child.loop_count = 1
+        tool = SubagentTool(lambda: child, max_child_cost_usd=0.05, max_total_cost_usd=0.05)
+        first = tool.call({"task": "inspect"})
+        follow = tool.call({"session_id": first["session_id"], "task": "verify"})
+        self.assertAlmostEqual(first["cost_usd"], 0.02)
+        self.assertAlmostEqual(follow["cost_usd"], 0.01)
+        self.assertAlmostEqual(tool.total_cost_usd, 0.03)
+        child.continue_run.assert_called_once()
+
+    def test_zero_followup_rounds_disables_followups(self):
+        child = Mock()
+        child.run.return_value = {"role": "assistant", "content": "done"}
+        child.cost_usd = 0.0
+        tool = SubagentTool(lambda: child, max_followup_rounds=0)
+        first = tool.call({"task": "inspect"})
+        self.assertEqual(tool.call({"session_id": first["session_id"], "task": "check"})["status"], "followup_limit_reached")
+        child.continue_run.assert_not_called()
 
     def test_child_limit_is_unbounded_by_default(self):
         child = Mock()
@@ -92,6 +158,17 @@ if __name__ == "__main__":
     unittest.main()
 
 class DirectorPromptTests(unittest.TestCase):
+    def test_worker_prompt_has_proportionate_evidence_guidance(self):
+        for phrase in (
+            "Back material factual claims with evidence",
+            "Prefer primary sources",
+            "Separate fact from inference",
+            "never invent evidence, citations, or validation",
+            "do not add irrelevant research or citations",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, SUBAGENT_SYSTEM_PROMPT)
+
     def test_worker_prompt_requires_scope_evidence_oracle_and_handoff(self):
         from clu.prompts.subagent import SUBAGENT_SYSTEM_PROMPT
 

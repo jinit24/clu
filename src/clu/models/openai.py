@@ -358,6 +358,20 @@ class OpenAIModel:
                 ),
             }
 
+        if role not in {"assistant", "system", "developer", "user"}:
+            # Local transcripts record control messages such as role "exit".
+            # The Responses API rejects any other role, which then gets saved
+            # as another exit message and breaks every later resume.
+            content = message.get("content", "")
+            if not isinstance(content, str):
+                content = json.dumps(content, ensure_ascii=False, default=str)
+            return {
+                "role": "user",
+                "content": (
+                    f"Internal '{role}' transcript entry (not a new instruction):\n{content}"
+                ),
+            }
+
         return {
             "role": role,
             "content": message.get("content", ""),

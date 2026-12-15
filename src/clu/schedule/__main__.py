@@ -26,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--model", default="gpt-6-luna")
     add.add_argument("--api-key-env-var", default="OPENAI_API_KEY")
     add.add_argument("--max-loops", type=int, default=5)
-    add.add_argument("--max-cost", type=float, default=1.0)
+    add.add_argument("--max-cost", type=float, default=None, help="Stop after this USD spend (unlimited by default)")
     add.add_argument("task")
 
     sub.add_parser("list", parents=[common], help="List jobs")

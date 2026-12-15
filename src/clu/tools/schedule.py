@@ -27,7 +27,7 @@ class ScheduleTool:
 
     def __init__(self, root: str, cwd: str | None = None,
                  model_provider: str = "openai", model: str = "gpt-6-luna",
-                 max_loops: int = 5, max_cost: float = 1.0,
+                 max_loops: int = 5, max_cost: float | None = None,
                  api_key_env_var: str = "OPENAI_API_KEY", clock=None,
                  tool_directory: str | None = None):
         self.root = root

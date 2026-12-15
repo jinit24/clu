@@ -77,6 +77,49 @@ class TerminalDisplayTest(unittest.TestCase):
         display.finish({"result": {"role": "assistant", "content": "done"}, "cost_usd": 0, "loops": 1, "tool_calls": []})
         self.assertEqual(stream.getvalue(), "done\n")
 
+    def test_model_and_tool_callbacks_deduplicate_by_call_id(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        model_call = {"call_id": "call-1", "name": "bash", "args": {"command": "printf hello"}}
+        display.on_tool_call(model_call)
+        display.on_tool_call({"name": "bash", "args": model_call["args"]})
+        display.on_tool_output("stdout", "hello")
+        display.on_tool("bash", model_call["args"], {"stdout": "hello", "exit_code": 0})
+
+        transcript = stream.getvalue()
+        self.assertEqual(transcript.count("$ printf hello"), 1)
+        display.show_details("1")
+        details = stream.getvalue().split("--- details 1:", 1)[1]
+        self.assertIn("output:\nhello", details)
+        self.assertIn("exit code: 0", details)
+
+    def test_tool_command_detail_is_retrievable_by_its_visible_id(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.on_tool_call({"name": "bash", "args": {"command": "printf hello"}})
+        display.on_tool_output("stdout", "hello")
+        display.on_tool("bash", {}, {"stdout": "hello", "exit_code": 0})
+
+        transcript = stream.getvalue()
+        command_id = transcript.split("[/details ", 1)[1].split("]", 1)[0]
+        display.show_details(command_id)
+        details = stream.getvalue().split("--- details ", 1)[1]
+        self.assertIn("command:\nprintf hello", details)
+        self.assertIn('"command": "printf hello"', details)
+        self.assertIn('output:\nhello', details)
+        self.assertIn('exit code: 0', details)
+
+    def test_details_are_bounded_and_evicted_ids_explain_the_limit(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display._max_details = 2
+        ids = [display._store_detail(f"Tool: {i}", {"args": {"i": i}}) for i in range(3)]
+
+        display.show_details(str(ids[0]))
+        self.assertIn("history is bounded", stream.getvalue())
+        self.assertNotIn("Tool: 0", stream.getvalue())
+        self.assertEqual(len(display._command_details), 2)
+
     def test_invalid_verbosity_is_rejected(self):
         with self.assertRaises(ValueError):
             TerminalDisplay(io.StringIO(), verbosity="noisy")
@@ -136,6 +179,25 @@ class TerminalDisplayTest(unittest.TestCase):
         self.assertIn("name  role", text)
         self.assertIn("clu   agent", text)
         self.assertNotIn("| --- |", text)
+
+    def test_verbose_tool_error_is_visible_and_linked_to_details(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False, verbosity="verbose")
+        display.on_tool("bash", {"command": "false"}, {"exit_code": 1, "stderr": "failed"})
+        text = stream.getvalue()
+        self.assertIn("Tool error: bash", text)
+        self.assertIn("exit code 1", text)
+        self.assertIn("/details 1", text)
+
+    def test_successful_bash_result_stays_collapsed_after_call_card(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.on_tool_call({"name": "bash", "args": {"command": "printf ok"}})
+        display.on_tool("bash", {"command": "printf ok"}, {"exit_code": 0, "stdout": "ok"})
+        text = stream.getvalue()
+        self.assertEqual(text.count("$ printf ok"), 1)
+        self.assertIn("[/details 1]", text)
+        self.assertNotIn("Completed bash", text)
 
     def test_mermaid_block_is_labeled_as_a_diagram(self):
         stream = io.StringIO()

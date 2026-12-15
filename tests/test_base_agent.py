@@ -79,6 +79,85 @@ class BaseAgentTest(unittest.TestCase):
         self.assertIn("simulated permanent model error", result["content"])
         self.assertEqual(agent.context.messages()[-1], result)
 
+    def test_cyber_policy_error_is_fed_back_and_run_continues(self):
+        class BadRequestError(Exception):
+            status_code = 400
+
+        class CyberThenOk:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    raise BadRequestError(
+                        "Error code: 400 - This content was flagged for possible "
+                        "cybersecurity risk. If this seems wrong, try rephrasing "
+                        "your request. Apply for Daybreak access."
+                    )
+                return {"role": "assistant", "content": "rephrased and done"}
+
+        model = CyberThenOk()
+        agent = BaseAgent(model=model, tools=[], max_model_error_nudges=3)
+        agent.max_loop_count = 3
+
+        result = agent.run("break the filter carefully")
+
+        self.assertEqual(result["role"], "assistant")
+        self.assertEqual(result["content"], "rephrased and done")
+        self.assertEqual(agent._error_recovery_nudges, 1)
+        nudge_texts = [
+            m["content"]
+            for m in agent.context.messages()
+            if m.get("role") == "user" and isinstance(m.get("content"), str)
+        ]
+        self.assertTrue(any("cyber/safety policy" in text for text in nudge_texts))
+        self.assertEqual(model.calls, 2)
+
+    def test_content_policy_error_is_recoverable_until_budget_exhausted(self):
+        class BadRequestError(Exception):
+            status_code = 400
+
+        class AlwaysFiltered:
+            def call(self, messages, **kwargs):
+                raise BadRequestError(
+                    "Error code: 400 - rejected by content_filter / usage policies"
+                )
+
+        agent = BaseAgent(
+            model=AlwaysFiltered(),
+            tools=[],
+            max_error_recovery_nudges=2,
+        )
+        agent.max_loop_count = 5
+
+        result = agent.run("hello")
+
+        self.assertEqual(result["role"], "exit")
+        self.assertIn("BadRequestError", result["content"])
+        self.assertIn("content_filter", result["content"])
+        self.assertEqual(agent._error_recovery_nudges, 2)
+
+    def test_process_stage_errors_can_recover(self):
+        class BadRequestError(Exception):
+            status_code = 400
+
+        model = FakeModel([{"role": "assistant", "content": "almost"}])
+        agent = BaseAgent(model=model, tools=[], max_error_recovery_nudges=2)
+
+        def boom_process(_response):
+            raise BadRequestError("Error code: 400 - try rephrasing your request")
+
+        agent._process_model_response = boom_process  # type: ignore[method-assign]
+        agent.context.clear()
+        agent.add_to_context({"role": "user", "content": "task"})
+        result = agent.step()
+
+        self.assertIsInstance(result, list)
+        self.assertEqual(result[0]["role"], "user")
+        self.assertIn("agent step", result[0]["content"].lower())
+        self.assertEqual(agent._error_recovery_nudges, 1)
+
     def test_transient_model_timeout_is_retried_then_continues(self):
         class FlakyThenOk:
             def __init__(self):
@@ -107,7 +186,36 @@ class BaseAgentTest(unittest.TestCase):
         self.assertEqual(result["content"], "recovered")
         self.assertEqual(model.calls, 3)
 
-    def test_exhausted_transient_retries_exit_cleanly(self):
+    def test_exhausted_transient_retries_can_recover_then_succeed(self):
+        class TimeoutThenOk:
+            def __init__(self):
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.calls += 1
+                if self.calls <= 3:
+                    raise TimeoutError("still timing out")
+                return {"role": "assistant", "content": "recovered after nudge"}
+
+        model = TimeoutThenOk()
+        agent = BaseAgent(
+            model=model,
+            tools=[],
+            model_max_retries=3,
+            model_retry_base_delay_sec=0.01,
+            model_retry_max_delay_sec=0.02,
+            max_error_recovery_nudges=2,
+        )
+        agent.max_loop_count = 3
+
+        with patch("clu.resilience.time.sleep", return_value=None):
+            result = agent.run("hello")
+
+        self.assertEqual(result["role"], "assistant")
+        self.assertEqual(result["content"], "recovered after nudge")
+        self.assertEqual(agent._error_recovery_nudges, 1)
+
+    def test_exhausted_transient_retries_exit_when_recovery_disabled(self):
         class AlwaysTimeout:
             def __init__(self):
                 self.calls = 0
@@ -123,6 +231,7 @@ class BaseAgentTest(unittest.TestCase):
             model_max_retries=3,
             model_retry_base_delay_sec=0.01,
             model_retry_max_delay_sec=0.02,
+            max_error_recovery_nudges=0,
         )
         agent.max_loop_count = 1
 
@@ -192,7 +301,7 @@ class BaseAgentTest(unittest.TestCase):
         self.assertIn(f"leaving about {800 - used} input tokens", note)
         self.assertEqual(
             [message["role"] for message in agent.context.messages()],
-            ["system", "user", "assistant"],
+            ["system", "user", "system", "assistant"],
         )
         self.assertNotIn("Context window is", agent.context.messages()[-1]["content"])
         self.assertEqual(agent.cost_usd, 0.0)
@@ -391,3 +500,13 @@ class BaseAgentTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_cost_limit_is_unlimited_by_default():
+    agent = BaseAgent(model=FakeModel([]), tools=[])
+    assert agent.max_cost_usd is None
+
+
+def test_explicit_cost_limit_is_preserved():
+    agent = BaseAgent(model=FakeModel([]), tools=[], max_cost=0.25)
+    assert agent.max_cost_usd == 0.25

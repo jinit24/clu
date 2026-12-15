@@ -66,11 +66,14 @@ class TerminalDisplay:
         self.model_name = ""
         self._lock = threading.Lock()
         self._pending_calls: set[tuple] = set()
+        self._seen_model_call_ids: set[str] = set()
         self._live_lines = 0
         self._command_details: dict[int, dict] = {}
         self._active_detail_id: int | None = None
         self._next_detail_id = 0
+        self._max_details = 100
         self._last_call = ""
+        self._seen_tool_call_ids: set[str] = set()
         self._turn_number = 0
         self._context_count = 0
         self._tool_count = 0
@@ -105,8 +108,16 @@ class TerminalDisplay:
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
         preview = _args_preview(args)
         call_id = tool_call.get("call_id")
-        key = (call_id, name, preview)
-        if key in self._pending_calls:
+        if call_id is not None:
+            call_id = str(call_id)
+            if call_id in self._seen_model_call_ids:
+                return
+            self._seen_model_call_ids.add(call_id)
+        key = (name, preview)
+        if call_id is None and key in self._pending_calls:
+            # The native model hook already rendered this same call; the tool
+            # wrapper's callback omits call_id, so consume that duplicate.
+            self._pending_calls.discard(key)
             return
         self._pending_calls.add(key)
         self._tool_count += 1
@@ -114,15 +125,28 @@ class TerminalDisplay:
         label = f"  {'▸' if self.unicode else '->'} {name}"
         if preview:
             label += f"  {_one_line(preview, max(20, self._width() - len(name) - 8))}"
-        detail_id = self._store_detail(f"Tool: {name}", args)
-        label += f"  [{detail_id}: details]"
-        self._write(self._dim(label))
         if name == "bash" and isinstance(args.get("command"), str):
-            self._next_detail_id += 1
-            command_id = str(self._next_detail_id)
-            self._command_details[int(command_id)] = {"command": args["command"], "output": "", "exit_code": None}
-            self._active_detail_id = int(command_id)
-            self._write(self._dim(f"    command: {_one_line(args['command'], max(32, self._width() - 18))}  [{command_id}: full command/output]"))
+            detail_id = self._next_detail_id + 1
+            self._next_detail_id = detail_id
+            self._command_details[detail_id] = {
+                "title": f"Command: {name}",
+                "command": args["command"],
+                "args": args,
+                "output": "",
+                "exit_code": None,
+            }
+            self._active_detail_id = detail_id
+            while len(self._command_details) > self._max_details:
+                oldest = next(iter(self._command_details))
+                del self._command_details[oldest]
+                if oldest == self._active_detail_id:
+                    self._active_detail_id = None
+            label += f"  $ {_one_line(args['command'], max(24, self._width() - len(label) - 8))}"
+            label += f"  [/details {detail_id}]"
+        else:
+            detail_id = self._store_detail(f"Tool: {name}", args)
+            label += f"  [details {detail_id}: /details {detail_id}]"
+        self._write(self._dim(label))
 
     def begin_tool(self) -> None:
         self._live_lines = 0
@@ -150,7 +174,6 @@ class TerminalDisplay:
         if self.verbosity != "quiet":
             self._write(self._dim(f"{self._money()}  ·  enter a message (/help for commands)"))
         self.stream.write("steer › " if self.unicode else "steer > ")
-        self.stream.write("(/help · /feedback · /details) ")
         self.stream.flush()
 
     def on_context(self, messages: list[dict]) -> None:
@@ -185,6 +208,7 @@ class TerminalDisplay:
                 self._write(self._dim("  Reasoning summary: " + (_one_line(evidence, 180) if not self.expand else evidence)))
 
     def on_tool(self, name: str, args: dict, content: dict) -> None:
+        self._pending_calls.discard((name, _args_preview(args)))
         if name == "bash" and self._active_detail_id is not None:
             detail = self._command_details.get(self._active_detail_id)
             if detail is not None:
@@ -192,9 +216,16 @@ class TerminalDisplay:
                 if isinstance(content, dict):
                     output = "\n".join(x for x in (content.get("stdout"), content.get("stderr")) if isinstance(x, str))
                     detail["output"] = output[-20000:]
+                    detail["result"] = content
             self._active_detail_id = None
         stdout = content.get("stdout") if isinstance(content, dict) else None
         if self.verbosity == "quiet" and not (isinstance(content, dict) and (content.get("exit_code") not in (None, 0) or content.get("stderr"))):
+            return
+        if isinstance(stdout, str) and (stdout.startswith(("diff --git ", "--- ")) or _is_markdown_table(stdout)):
+            rendered = _render_diff(stdout, color=self.color) if stdout.startswith(("diff --git ", "--- ")) else _render_table(stdout)
+            detail_id = self._store_detail(f"Result: {name}", content)
+            self._write(self._dim(f"  Result · {name}  [details {detail_id}: /details {detail_id}]"))
+            self._write(rendered)
             return
         if isinstance(stdout, str) and _is_presentation(stdout):
             if self.expand:
@@ -205,8 +236,9 @@ class TerminalDisplay:
                 else:
                     self._write(rendered)
             else:
-                self._write(self._dim(f"  Result · {name}  [{self._store_detail(f'Result: {name}', content)}: details]"))
-                self._write(self._dim("    structured output hidden · /details to inspect"))
+                detail_id = self._store_detail(f"Result: {name}", content)
+                self._write(self._dim(f"  Result · {name}  [details {detail_id}: /details {detail_id}]"))
+                self._write(self._dim(f"    type /details {detail_id} to expand"))
             return
         if self.expand:
             self._write(self._dim(f"  Result · {name}"))
@@ -221,51 +253,61 @@ class TerminalDisplay:
         size = len(json.dumps(content, ensure_ascii=False, default=str))
         suffix = f" · {summary}" if summary else ""
         if summary and self.verbosity != "quiet":
-            self._write(self._dim(f"  Completed {name}{suffix}"))
+            detail_id = self._store_detail(f"Result: {name}", content)
+            self._write(self._dim(f"  Tool error: {name}{suffix}  [details {detail_id}: /details {detail_id}]"))
         elif self.verbosity == "verbose":
             self._write(self._dim(f"  Completed {name} · {size} chars"))
         elif self.verbosity != "quiet":
+            # Successful bash calls already have a compact call row and are
+            # linked to the command details entry created in on_tool_call.
+            if isinstance(content, dict) and "exit_code" in content:
+                return
             detail_id = self._store_detail(f"Result: {name}", content)
-            self._write(self._dim(f"  Completed {name} · {size} chars  [{detail_id}: details]"))
+            self._write(self._dim(f"  Result · {name} · {size} chars  [details {detail_id}: /details {detail_id}]"))
 
     def _store_detail(self, title: str, content) -> int:
         self._next_detail_id += 1
         detail_id = self._next_detail_id
         self._command_details[detail_id] = {"title": title, "content": content}
+        while len(self._command_details) > self._max_details:
+            oldest = next((key for key in self._command_details if key != self._active_detail_id), None)
+            if oldest is None:
+                break
+            self._command_details.pop(oldest)
         return detail_id
 
     def show_details(self, query: str = "") -> None:
-        """Reveal complete stored command/result detail by numeric id or latest."""
+        """Expand a tool/command record by number; default to the latest record."""
         if not self._command_details:
-            self._write("No command details yet.")
+            self._write("No tool details yet.")
             return
-        selected = []
         if query.strip():
             try:
                 detail_id = int(query.strip())
             except ValueError:
                 self._write("Usage: /details [number]")
                 return
-            if detail_id not in self._command_details:
-                self._write(f"No details numbered {detail_id}.")
+            detail = self._command_details.get(detail_id)
+            if detail is None:
+                self._write(f"Details {detail_id} are unavailable (history is bounded).")
                 return
-            selected = [(detail_id, self._command_details[detail_id])]
+            selected = [(detail_id, detail)]
         else:
-            selected = list(self._command_details.items())
+            detail_id = next(reversed(self._command_details))
+            selected = [(detail_id, self._command_details[detail_id])]
         for detail_id, detail in selected:
-            self._write(f"--- details {detail_id}: {detail.get('title', 'command')} ---")
-            command = detail.get("command")
-            if command is not None:
-                self._write("command:\n" + str(command))
-            content = detail.get("content")
-            if content is not None:
-                rendered = json.dumps(content, indent=2, ensure_ascii=False, default=str)
-                self._write("result:\n" + rendered)
-            output = detail.get("output")
-            if output:
-                self._write("output:\n" + output)
-            if detail.get("exit_code") is not None:
-                self._write(f"exit code: {detail['exit_code']}")
+            self._write(f"--- details {detail_id}: {detail.get('title', 'tool')} ---")
+            if "command" in detail:
+                self._write("command:\n" + str(detail.get("command", "")))
+                if detail.get("args"):
+                    self._write("arguments:\n" + json.dumps(detail["args"], indent=2, ensure_ascii=False, default=str))
+                self._write("output:\n" + str(detail.get("output", "")))
+                if detail.get("exit_code") is not None:
+                    self._write(f"exit code: {detail['exit_code']}")
+                if detail.get("result"):
+                    self._write("result:\n" + json.dumps(detail["result"], indent=2, ensure_ascii=False, default=str))
+            else:
+                self._write(json.dumps(detail.get("content"), indent=2, ensure_ascii=False, default=str))
 
     def on_turn_result(self, result: dict, *, cost_usd: float, loops: int, tool_calls: list) -> None:
         """Render an interactive answer and label cumulative metrics clearly."""

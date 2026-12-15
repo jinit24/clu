@@ -29,3 +29,6 @@ evals/golden/**/workspace/
 # Local MCP server configuration can contain credentials.
 .mcp.json
 mcp.json
+
+# Local agent-written project continuity notes.
+**/.clu/MEMORY.md

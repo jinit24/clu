@@ -136,3 +136,23 @@ class InteractiveCommandTests(unittest.TestCase):
     def test_new_resets_context_and_exit_returns(self):
         agent = self.agent()
         self.assertIsNone(agent._handle_commands(["/exit"], None))
+
+    def test_details_command_shows_requested_tool_record(self):
+        class Display:
+            def __init__(self):
+                self.queries = []
+            def show_details(self, query):
+                self.queries.append(query)
+        agent = self.agent()
+        display = Display()
+        agent.terminal_display = display
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(agent._handle_commands(["/details 12", "/details"], None), [])
+        self.assertEqual(display.queries, ["12", ""])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_details_without_terminal_display_is_explained(self):
+        agent = self.agent()
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(agent._handle_commands(["/details 12"], None), [])
+        self.assertIn("Details are only available in terminal display mode", err.getvalue())

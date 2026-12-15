@@ -43,7 +43,7 @@ def default_runner(job: dict, task: str, schedule_root: str | Path) -> dict:
         model=job["model"],
         cwd=job.get("cwd"),
         tool_directory=job.get("tool_directory"),
-        max_cost=job["max_cost"],
+        max_cost=job.get("max_cost"),
         max_loops=job["max_loops"],
         api_key_env_var=job.get("api_key_env_var", "OPENAI_API_KEY"),
         # Scheduled tasks must not recursively create more scheduled jobs.
