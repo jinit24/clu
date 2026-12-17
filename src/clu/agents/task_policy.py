@@ -434,6 +434,25 @@ def any_mutating_tool(tool_call_history: list | None) -> bool:
     return False
 
 
+def bash_explore_only(tool_call_history: list | None) -> bool:
+    """True when bash was used only for inspection (no mutating shell work).
+
+    Non-bash tool use (custom tools, echo stubs) does not count as explore-only;
+    those finishes should fall through to keep-going / other gates.
+    """
+    saw_bash = False
+    for entry in tool_call_history or []:
+        name = entry.get("name") or entry.get("tool")
+        if name != "bash":
+            continue
+        saw_bash = True
+        args = entry.get("args") or entry.get("arguments") or {}
+        command = args.get("command") if isinstance(args, dict) else None
+        if isinstance(command, str) and _looks_mutating(command):
+            return False
+    return saw_bash
+
+
 def looks_like_verified_completion(text: str) -> bool:
     lower = (text or "").lower()
     return any(re.search(pattern, lower) for pattern in _VERIFIED_COMPLETION_PATTERNS)
@@ -502,7 +521,7 @@ def premature_finish_reason(
         has_tools
         and tools_used > 0
         and looks_like_action_request(task)
-        and not any_mutating_tool(tool_call_history)
+        and bash_explore_only(tool_call_history)
         and not looks_like_verified_completion(text)
         and not any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS)
     ):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -24,6 +25,21 @@ from clu.perf import describe_model, enabled, recorder, time_tool, wrap_call
 from clu.tools import BashTool, MailboxTool, MemoryTool, ScheduleTool
 from clu.tools.web import WebFetchTool, WebSearchTool
 from clu.tools.mcp import load_mcp_tools
+
+
+def _writable_mailbox_root() -> Path:
+    """Prefer CLU_HOME/mailboxes; fall back to a temp dir when home is locked down."""
+    preferred = Path(os.environ.get("CLU_HOME", Path.home() / ".clu")) / "mailboxes"
+    try:
+        preferred.mkdir(parents=True, exist_ok=True, mode=0o700)
+        probe = preferred / ".clu_write_probe"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return preferred
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / f"clu-mailboxes-{os.getuid()}"
+        fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return fallback
 
 
 class DemoModel:
@@ -153,9 +169,8 @@ def build_agent(
         parent_agent_id = parent_agent_id or (agent_id if not _worker else None)
         # Mailbox data belongs to Clu's per-user state, not the repository being
         # inspected (which may be untrusted, shared, or routinely cleaned).
-        mailbox_root = Path(os.environ.get("CLU_HOME", Path.home() / ".clu")) / "mailboxes"
         if mailbox_backend is None:
-            mailbox_backend = FileMailbox(mailbox_root)
+            mailbox_backend = FileMailbox(_writable_mailbox_root())
         role = mailbox_role or ("worker" if _worker else "orchestrator")
         parent_mailbox_tool = MailboxTool(mailbox_backend, mailbox_id, agent_id, role)
         tools.append(parent_mailbox_tool)

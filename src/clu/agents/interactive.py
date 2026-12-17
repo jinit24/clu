@@ -25,6 +25,10 @@ class InteractiveAgent(BaseAgent):
     the one-shot path and does not read input.
     """
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._awaiting_new_task = False
+
     def run(self, task: str = "", source=None, on_result=None) -> dict:
         # A JSONL context resumes its loaded transcript. Do not clear it on
         # startup; in-memory sessions still begin empty.
