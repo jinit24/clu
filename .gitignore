@@ -12,6 +12,10 @@ evals/checkouts/
 
 # Upstream Terminal-Bench tasks include author emails. The pin lives in registry.json.
 evals/terminal-bench/terminal-bench-core/
+evals/terminal-bench/terminal-bench/
+
+# Local screenshot proof artifacts
+shot-*.png
 
 schedules/runs/
 schedules/locks/
@@ -32,3 +36,7 @@ mcp.json
 
 # Local agent-written project continuity notes.
 **/.clu/MEMORY.md
+
+# Local cross-workspace user preferences; never commit private memory
+user-memory.md
+.clu/user-memory.md

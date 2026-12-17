@@ -15,8 +15,11 @@ echo 'OPENAI_API_KEY=sk-...' > .env
 ```
 
 ```bash
-# demo (no API)
+# demo (no API); interactive steering is the default
 PYTHONPATH=src python3 -m clu.run "Say hello and stop." --model-provider demo --max-loops 1
+
+# one-shot mode for scripts that should not wait for follow-up input
+PYTHONPATH=src python3 -m clu.run --no-interactive "Say hello and stop." --model-provider demo --max-loops 1
 
 # OpenAI
 set -a; . ./.env; set +a
@@ -25,7 +28,8 @@ PYTHONPATH=src python3 -m clu.run "Summarize this repo." \
 ```
 
 Useful flags: `--model-provider`, `--model`, `--cwd`, `--max-loops`, `--max-cost`,
-`--interactive`, `--session-file`, `--resume`.
+`--interactive` (default), `--no-interactive` (one-shot), `--session-file`,
+`--resume`. Run output is JSON on stdout.
 
 ```bash
 docker compose build && docker compose run --rm clu
@@ -73,37 +77,15 @@ CI: unit tests + Docker on push/PR. Manual `evals.yml` runs the golden demo prov
 - `src/clu/agents/` — loop, interactive, subagent
 - `src/clu/models/` — OpenAI Responses
 - `src/clu/perf/` — call timings
-- `src/clu/tools/` — bash, web, schedule, registry, repo_bug_map
+- `src/clu/tools/` — bash, web, schedule, registry
 - `src/clu/evals/` — golden runner
 - `evals/golden/` — suite fixtures
 
 ## Long-running task examples
 
-In-repo demos for open-ended, multi-step Clu runs (UI + logic + tests)—not eval
-fixtures:
-
-| App | Path |
-|-----|------|
-| Bond yields editorial site | `bond-rates-at-home/` |
-| Boat docking game + physics tests | `harbor-docking/` |
-
-```bash
-# from this checkout, with API key loaded
-PYTHONPATH=src python3 -m clu.run --interactive --display terminal \
-  --cwd harbor-docking \
-  --max-loops 200 --max-cost 20 \
-  "Improve docking feel, keep tests green, document how to play."
-
-python3 -m http.server 8000 --directory harbor-docking
-node --test harbor-docking/tests/*.test.mjs
-```
-
-Raise `--max-loops` / `--max-cost` vs one-shot questions; prefer `--interactive`
-so you can steer. See each app’s README for details.
-
 ### Interactive sessions
 
-Interactive conversations are saved automatically as JSONL under `.clu/sessions/` at the git root of the directory you launched from (private local state, ignored by Git). The `clu` command sets `CLU_ROOT` and keeps those sessions in the clu checkout, so the same names work from any directory. Tool commands still run in the directory where you started `clu`. Type `/help` in a running session for local commands: `/status`, `/diff`, `/compact`, `/checkpoint`, `/resume [query]`, `/new`, and `/exit` (also `/quit`). `clu --version` prints the CLI version; `clu --search-sessions QUERY` filters saved conversations. Run `clu` to start an interactive conversation, `clu /resume` (or `clu --resume-session [search text]`) to find and resume a previous one, and `clu --list-sessions` to list saved sessions. Use `clu --resume-latest` to reopen the most recently updated one. In a running chat, `/help`, `/status`, and `/checkpoint` are available; `/resume` prints the resume command. Use `--session-file PATH --resume-file` for explicit JSONL history.
+Interactive conversations are saved automatically as JSONL under `.clu/sessions/` at the git root of the directory you launched from (private local state, ignored by Git). The `clu` command sets `CLU_ROOT` and keeps those sessions in the clu checkout, so the same names work from any directory. Tool commands still run in the directory where you started `clu`. Type `/help` in a running session for local commands: `/status`, `/diff`, `/compact`, `/checkpoint`, `/resume [query]`, `/new`, and `/exit` (also `/quit`). `clu --version` prints the CLI version; `clu --search-sessions QUERY` filters saved conversations. Run `clu` to start an interactive conversation, `clu /resume` (or `clu --resume-session [search text]`) to find and resume a previous one, and `clu --list-sessions` to list saved sessions. Use `clu --resume-latest` to reopen the most recently updated one. In a running chat, `/help`, `/status`, and `/checkpoint` are available; `/resume` prints the resume command. Use `--session-file PATH --resume-file` for explicit JSONL history. Raise `--max-loops` / `--max-cost` for long tasks; use `--no-interactive` for one-shot runs.
 
 ### Local operations dashboard
 
@@ -123,15 +105,26 @@ as not measured because Clu has no explicit feedback signal. CPU and memory
 sampling are not continuously collected; do not interpret unavailable values
 as zero. Dashboard counts represent observed events only.
 
-
-### Repository bug research
-
-The `repo_bug_map` tool provides a bounded, read-only map of source, tests, docs,
-likely system boundaries, bug-family cues, and L1/L2/L3 validation suggestions.
-Use it as reusable investigation context—not as a bug detector: verify expected
-behavior from repository contracts and validate candidates against observed
-behavior. Keyword matches are navigation hints only.
-
 ## Optional MCP integrations
 
 Connect explicitly configured [Model Context Protocol](https://modelcontextprotocol.io/) servers with `clu --mcp-config ~/.config/clu/mcp.json` or `CLU_MCP_CONFIG`. Install MCP support using `pip install -e '.[mcp]'`. Configured servers run as child processes with your operating-system permissions; only configure trusted servers and apply your own filesystem/network restrictions. See [docs/mcp.md](docs/mcp.md) for configuration, lifecycle, and security guidance. Development and pull-request workflow: [docs/development.md](docs/development.md).
+
+### Agent mailboxes
+
+When sub-agents are enabled, the orchestrator and each child share a durable,
+pair-scoped mailbox. The default backend is file-based JSON at
+`$CLU_HOME/mailboxes/` (default `~/.clu/mailboxes/`), outside the target repository; each mailbox has participant metadata and one JSON file per
+message, which makes logs easy to inspect. Callers may inject another implementation of
+`clu.agents.mailbox.MailboxBackend` into `build_agent`. Each recipient has a private inbox, while the mailbox-wide `messages/` directory
+keeps an inspectable audit log. The agent-facing `mailbox` tool supports
+`participants`, `send`, and `receive` (with an `after_id` cursor); messages may
+also carry `thread_id` and `reply_to` for conversation tracking. Messages persist
+and old shared-log mailboxes are migrated on first receive.
+
+The built-in orchestrator starts sub-agents in a bounded background thread pool.
+It can keep working, poll a worker with the `subagent` tool, or queue a message to
+a worker; after completion it can continue the same worker for a bounded reply
+turn. Workers can also message one another through the shared inboxes. This is
+polling rather than push delivery: a worker won't be interrupted during a model
+call, so prompts should ask it to check mail at sensible points rather than spin
+in a tight polling loop.

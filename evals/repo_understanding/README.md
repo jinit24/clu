@@ -21,6 +21,5 @@ end-to-end checks. The untouched fixture is expected to fail hidden checks;
 that is the baseline demonstrating the missing feature. Do not run a candidate
 on the fixture directory itself.
 
-A harder stateful cross-module task is `04_tool_resume_protocol`: it checks that
-session persistence and interactive continuation preserve tool-call/result
-pairing and recover safely from partial or corrupt JSONL transcripts.
+A harder stateful cross-module resume task lives in the golden suite as
+`76_tool_resume_protocol`.

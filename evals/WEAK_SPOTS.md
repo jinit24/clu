@@ -23,21 +23,16 @@ PYTHONPATH=src python3 -m clu.evals.swesweep_cli generate swe-sweep__click \
 | `click-smoke` | 19 loops, ~$0.02, `batch()` only | **0 / 13**, visible OK | Harbor `jobs/2026-12-13__18-39-26` |
 | `click-rerun` | 16 loops, ~$0.02, fd-leak style edit | **0 / 13**, visible OK | Harbor `jobs/2026-12-13__19-13-39` |
 | `click-gate` (after research/exit/gate) | 22 loops, ~$0.07, `Choice.casefold()` | **0 / 13**, visible OK | Harbor `jobs/2026-12-13__22-23-06` |
-| `click-graph` (contract graph + register) | 14 loops, ~$0.02, `@argument` `cls` reuse | **1 / 13**, visible OK | Harbor `jobs/2026-12-13__23-13-50`; F2P `click-4f1302f13075` |
-| `click-docs` (docs/docstring graph + closure) | 26 loops, ~$0.03, **empty patch** | Harbor error (empty diff) | Agent marked all 150 cited rows `blocked` to satisfy `closure` |
+| `click-scan` (repository scan) | 14 loops, ~$0.02, `@argument` `cls` reuse | **1 / 13**, visible OK | Harbor `jobs/2026-12-13__23-13-50`; F2P `click-4f1302f13075` |
+| `click-docs` (docs/docstring coverage + closure) | 26 loops, ~$0.03, **empty patch** | Harbor error (empty diff) | Agent marked all 150 cited rows `blocked` to satisfy `closure` |
 | `click-checked` (blocked-abuse gate) | 17 loops, ~$0.03, Path `realpath` + access on `rv` | **1 / 13**, visible OK | Harbor `jobs/2026-12-13__23-38-20`; F2P `click-0099eb6f2003`. All 163 contracts marked `holds` (new gaming) |
-| `click-harness` (graph not a stop bit) | 19 loops, ~$0.02, **empty patch** | not scored | Remaining-candidate prose skipped thin hunt with zero production edits |
+| `click-harness` (coverage not a stop bit) | 19 loops, ~$0.02, **empty patch** | not scored | Remaining-candidate prose skipped thin hunt with zero production edits |
 | `click-harness2` (thin hunt requires production edits) | 69 loops, ~$0.14, types + bash-complete parse | **0 / 13**, visible OK | Harbor `jobs/2026-12-13__23-55-02`. Harness kept going; edits were not hidden F2Ps |
 | `click-probes` (edit only after failing probe) | 101 loops, ~$0.18, `Choice.casefold()` complete | **0 / 13**, visible OK | Harbor `jobs/2026-12-14__00-32-18`. Probe found a unicode complete mismatch; not a hidden F2P |
 
-`click-graph` is the first hidden fail-to-pass hit on this task. Leaderboard context: best agents ≈ **4.7–8.9%** bugs resolved across 100 repos.
+`click-scan` is the first hidden fail-to-pass hit on this task. Leaderboard context: best agents ≈ **4.7–8.9%** bugs resolved across 100 repos.
 
-**Agent fix direction (no sweep-mode overfitting):** contract-first levers (not sweep-mode):
-(1) prompt: build `## Contract register` from docs/docstrings/types before source edits;
-visible pytest = regression guard only;
-(2) harness: block mutating bash until register exists; reject test-only exits;
-(3) existing early-exit nudges for open-ended/vague hunts (capped). SWE-sweep `generate`
-uses the same prompt/gates—no hidden-test recipes.
+**Agent fix direction:** use broad, evidence-driven repository research and verify changes with focused tests or probes.
 
 ---
 
