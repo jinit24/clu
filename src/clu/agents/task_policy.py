@@ -161,6 +161,12 @@ ACTION_WITHOUT_TOOLS_NUDGE = (
     "disclaimer; try a concrete command and report what happened."
 )
 
+EXPLORE_ONLY_FINISH_NUDGE = (
+    "You only inspected the environment—no mutating change landed. For this action "
+    "request, apply a concrete fix (edit/write/install/config) or report a hard "
+    "blocker with evidence. Do not finish after exploration alone."
+)
+
 GAVE_UP_NUDGE = (
     "Do not stop or hand the work back to the user yet. Tools are available—use them to "
     "make progress now. Prefer `bash` for local shell/OS actions and inspection. If a "
@@ -415,6 +421,19 @@ def looks_like_action_request(task: str) -> bool:
     return True
 
 
+def any_mutating_tool(tool_call_history: list | None) -> bool:
+    """True when at least one bash tool call looks like a write/mutate."""
+    for entry in tool_call_history or []:
+        name = entry.get("name") or entry.get("tool")
+        if name != "bash":
+            continue
+        args = entry.get("args") or entry.get("arguments") or {}
+        command = args.get("command") if isinstance(args, dict) else None
+        if isinstance(command, str) and _looks_mutating(command):
+            return True
+    return False
+
+
 def looks_like_verified_completion(text: str) -> bool:
     lower = (text or "").lower()
     return any(re.search(pattern, lower) for pattern in _VERIFIED_COMPLETION_PATTERNS)
@@ -479,6 +498,15 @@ def premature_finish_reason(
         return "gave_up_without_tools"
     if has_tools and tools_used == 0 and looks_like_action_request(task):
         return "action_without_tools"
+    if (
+        has_tools
+        and tools_used > 0
+        and looks_like_action_request(task)
+        and not any_mutating_tool(tool_call_history)
+        and not looks_like_verified_completion(text)
+        and not any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS)
+    ):
+        return "explore_only_finish"
 
     open_ended = is_open_ended_task(task)
     research = needs_in_repo_research(task)
@@ -591,6 +619,8 @@ def nudge_for_reason(reason: str, *, available_tools: list[str] | None = None) -
         return GAVE_UP_NUDGE + _tool_inventory_suffix(available_tools)
     if reason == "action_without_tools":
         return ACTION_WITHOUT_TOOLS_NUDGE + _tool_inventory_suffix(available_tools)
+    if reason == "explore_only_finish":
+        return EXPLORE_ONLY_FINISH_NUDGE + _tool_inventory_suffix(available_tools)
     if reason == "no_pair_consensus":
         return NO_PAIR_CONSENSUS_NUDGE
     if reason == "keep_going":

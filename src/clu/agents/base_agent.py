@@ -11,6 +11,24 @@ from clu.agents.budget import (
     BUDGET_KEEP_GOING_NUDGE,
     budget_status_line,
 )
+from clu.agents.oscillation_policy import (
+    nudge_for_oscillation_reason,
+    oscillation_pattern_reason,
+    proposed_action_while_oscillating_reason,
+)
+from clu.agents.progress_policy import (
+    NUDGE_FATIGUE_EXIT,
+    goal_fade_reminder,
+    nudge_fatigue_should_exit,
+    nudge_for_progress_reason,
+    progress_pattern_reason,
+    proposed_action_while_no_progress_reason,
+)
+from clu.agents.stuck_policy import (
+    nudge_for_stuck_reason,
+    proposed_action_while_stuck_reason,
+    stuck_pattern_reason,
+)
 from clu.agents.task_policy import (
     code_edit_before_register_reason,
     is_respectable_finish,
@@ -41,6 +59,10 @@ class BaseAgent:
         tool_directory: str | None = None,
         max_early_exit_nudges: int = 3,
         max_keep_going_nudges: int = 1,
+        max_stuck_nudges: int = 4,
+        max_oscillation_nudges: int = 3,
+        max_progress_nudges: int = 4,
+        goal_fade_every: int = 8,
         max_time_seconds: float | None = None,
         spend_budget: bool = False,
         max_error_recovery_nudges: int | None = None,
@@ -68,6 +90,13 @@ class BaseAgent:
         # After a voluntary "I'm done" finish, mimic a user once (by default) and
         # force another model turn before accepting the answer.
         self.max_keep_going_nudges = max(0, int(max_keep_going_nudges))
+        # Mid-run escalation when the same tool failure class keeps repeating.
+        self.max_stuck_nudges = max(0, int(max_stuck_nudges))
+        # Mid-run escalation when the agent flip-flops between two approaches.
+        self.max_oscillation_nudges = max(0, int(max_oscillation_nudges))
+        # Mid-run escalation for explore/verify/parallel/dirty/no-progress patterns.
+        self.max_progress_nudges = max(0, int(max_progress_nudges))
+        self.goal_fade_every = max(0, int(goal_fade_every))
         # Feed recoverable API/step failures into context and continue.
         # ``max_model_error_nudges`` kept as a deprecated alias.
         if max_error_recovery_nudges is None:
@@ -84,6 +113,10 @@ class BaseAgent:
         self._early_exit_nudges = 0
         self._keep_going_nudges = 0
         self._error_recovery_nudges = 0
+        self._stuck_nudges = 0
+        self._oscillation_nudges = 0
+        self._progress_nudges = 0
+        self._goal_fade_last_loop = 0
         self._run_started_at: float | None = None
         self._run_deadline: float | None = None
         # Opt-in; set by factory when --adversarial-pairs is enabled.
@@ -107,6 +140,10 @@ class BaseAgent:
         self._early_exit_nudges = 0
         self._keep_going_nudges = 0
         self._error_recovery_nudges = 0
+        self._stuck_nudges = 0
+        self._oscillation_nudges = 0
+        self._progress_nudges = 0
+        self._goal_fade_last_loop = 0
         self._begin_budget_clock()
         result: dict | list[dict] = {}
         try:
@@ -164,6 +201,10 @@ class BaseAgent:
         self._early_exit_nudges = 0
         self._keep_going_nudges = 0
         self._error_recovery_nudges = 0
+        self._stuck_nudges = 0
+        self._oscillation_nudges = 0
+        self._progress_nudges = 0
+        self._goal_fade_last_loop = self.loop_count
         self.add_to_context({"role": "user", "content": message.strip()})
         result: dict | list[dict] = {}
         try:
@@ -260,6 +301,16 @@ class BaseAgent:
 
     def step(self) -> dict | list[dict]:
         """Query the LM, execute actions."""
+        reminder = goal_fade_reminder(
+            self._active_task,
+            loop_count=self.loop_count,
+            last_reminded_loop=self._goal_fade_last_loop,
+            every=self.goal_fade_every,
+        )
+        if reminder:
+            self._goal_fade_last_loop = self.loop_count
+            self.add_to_context({"role": "user", "content": reminder})
+            self.logger.info("Injected goal-fade reminder at loop %s", self.loop_count)
         try:
             model_call_response = self.query()
         except Exception as error:
@@ -363,7 +414,123 @@ class BaseAgent:
                     "Blocked source edit (%s)", block
                 )
                 return [*blocked, nudge]
-            return self.execute_tool_calls(model_call_response)
+            stuck_block = proposed_action_while_stuck_reason(
+                model_call_response.get("tool_calls", []),
+                self.tool_call_history,
+                nudge_count=self._stuck_nudges,
+                max_nudges=self.max_stuck_nudges,
+            )
+            if stuck_block:
+                self._stuck_nudges += 1
+                nudge_text = nudge_for_stuck_reason(stuck_block)
+                blocked = self._record_blocked_tool_calls(
+                    model_call_response.get("tool_calls", []),
+                    nudge_text,
+                )
+                nudge = {"role": "user", "content": nudge_text}
+                self.add_to_context(nudge)
+                self.logger.info("Blocked same-class action while stuck (%s)", stuck_block)
+                return [*blocked, nudge]
+            osc_block = proposed_action_while_oscillating_reason(
+                model_call_response.get("tool_calls", []),
+                self.tool_call_history,
+                nudge_count=self._oscillation_nudges,
+                max_nudges=self.max_oscillation_nudges,
+            )
+            if osc_block:
+                self._oscillation_nudges += 1
+                nudge_text = nudge_for_oscillation_reason(osc_block)
+                blocked = self._record_blocked_tool_calls(
+                    model_call_response.get("tool_calls", []),
+                    nudge_text,
+                )
+                nudge = {"role": "user", "content": nudge_text}
+                self.add_to_context(nudge)
+                self.logger.info("Blocked oscillating action (%s)", osc_block)
+                return [*blocked, nudge]
+            progress_block = proposed_action_while_no_progress_reason(
+                model_call_response.get("tool_calls", []),
+                self.tool_call_history,
+                nudge_count=self._progress_nudges,
+                max_nudges=self.max_progress_nudges,
+                loop_count=self.loop_count,
+                max_loop_count=self.max_loop_count,
+            )
+            if progress_block:
+                self._progress_nudges += 1
+                nudge_text = nudge_for_progress_reason(progress_block)
+                blocked = self._record_blocked_tool_calls(
+                    model_call_response.get("tool_calls", []),
+                    nudge_text,
+                )
+                nudge = {"role": "user", "content": nudge_text}
+                self.add_to_context(nudge)
+                self.logger.info("Blocked no-progress action (%s)", progress_block)
+                return [*blocked, nudge]
+            if nudge_fatigue_should_exit(
+                stuck_nudges=self._stuck_nudges,
+                max_stuck_nudges=self.max_stuck_nudges,
+                oscillation_nudges=self._oscillation_nudges,
+                max_oscillation_nudges=self.max_oscillation_nudges,
+                progress_nudges=self._progress_nudges,
+                max_progress_nudges=self.max_progress_nudges,
+                tool_call_history=self.tool_call_history,
+                loop_count=self.loop_count,
+                max_loop_count=self.max_loop_count,
+            ):
+                return self._exit_with_error(NUDGE_FATIGUE_EXIT, RuntimeError(NUDGE_FATIGUE_EXIT))
+            results = self.execute_tool_calls(model_call_response)
+            stuck = stuck_pattern_reason(
+                self.tool_call_history,
+                nudge_count=self._stuck_nudges,
+                max_nudges=self.max_stuck_nudges,
+            )
+            if stuck:
+                self._stuck_nudges += 1
+                nudge_text = nudge_for_stuck_reason(stuck)
+                nudge = {"role": "user", "content": nudge_text}
+                self.add_to_context(nudge)
+                self.logger.info("Stuck-pattern nudge (%s)", stuck)
+                return [*results, nudge]
+            oscillating = oscillation_pattern_reason(
+                self.tool_call_history,
+                nudge_count=self._oscillation_nudges,
+                max_nudges=self.max_oscillation_nudges,
+            )
+            if oscillating:
+                self._oscillation_nudges += 1
+                nudge_text = nudge_for_oscillation_reason(oscillating)
+                nudge = {"role": "user", "content": nudge_text}
+                self.add_to_context(nudge)
+                self.logger.info("Oscillation-pattern nudge (%s)", oscillating)
+                return [*results, nudge]
+            no_progress = progress_pattern_reason(
+                self.tool_call_history,
+                nudge_count=self._progress_nudges,
+                max_nudges=self.max_progress_nudges,
+                loop_count=self.loop_count,
+                max_loop_count=self.max_loop_count,
+            )
+            if no_progress:
+                self._progress_nudges += 1
+                nudge_text = nudge_for_progress_reason(no_progress)
+                nudge = {"role": "user", "content": nudge_text}
+                self.add_to_context(nudge)
+                self.logger.info("No-progress nudge (%s)", no_progress)
+                return [*results, nudge]
+            if nudge_fatigue_should_exit(
+                stuck_nudges=self._stuck_nudges,
+                max_stuck_nudges=self.max_stuck_nudges,
+                oscillation_nudges=self._oscillation_nudges,
+                max_oscillation_nudges=self.max_oscillation_nudges,
+                progress_nudges=self._progress_nudges,
+                max_progress_nudges=self.max_progress_nudges,
+                tool_call_history=self.tool_call_history,
+                loop_count=self.loop_count,
+                max_loop_count=self.max_loop_count,
+            ):
+                return self._exit_with_error(NUDGE_FATIGUE_EXIT, RuntimeError(NUDGE_FATIGUE_EXIT))
+            return results
         reason = None
         if model_call_response.get("role") != "exit":
             reason = premature_finish_reason(

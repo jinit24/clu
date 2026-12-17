@@ -37,7 +37,11 @@ class InteractiveAgent(BaseAgent):
             self._active_task = task
             self._early_exit_nudges = 0
             self._keep_going_nudges = 0
-        self._awaiting_new_task = False
+            self._stuck_nudges = 0
+            self._oscillation_nudges = 0
+            self._progress_nudges = 0
+            self._goal_fade_last_loop = 0
+            self._awaiting_new_task = False
         self._restore_checkpoint()
         if not resuming:
             self.add_to_context({"role": "system", "content": self.system_prompt})
@@ -102,6 +106,10 @@ class InteractiveAgent(BaseAgent):
                 self._active_task = lines[-1]
                 self._early_exit_nudges = 0
                 self._keep_going_nudges = 0
+                self._stuck_nudges = 0
+                self._oscillation_nudges = 0
+                self._progress_nudges = 0
+                self._goal_fade_last_loop = self.loop_count
             if not waiting_for_user:
                 self._set_steer_waiting(source, False)
             result = self.step()
@@ -156,6 +164,10 @@ class InteractiveAgent(BaseAgent):
                 self._active_task = ""
                 self._early_exit_nudges = 0
                 self._keep_going_nudges = 0
+                self._stuck_nudges = 0
+                self._oscillation_nudges = 0
+                self._progress_nudges = 0
+                self._goal_fade_last_loop = 0
                 self._awaiting_new_task = True
                 self.add_to_context({"role": "system", "content": self.system_prompt})
                 print("Started a fresh conversation. What should we work on?", file=sys.stderr)
