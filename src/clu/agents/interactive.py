@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import os
 import queue
+import select
 import subprocess
 import shlex
 import sys
 import threading
+import termios
+import tty
 
 from clu.agents.base_agent import BaseAgent
 from clu.context.jsonl import JsonlContext
@@ -33,6 +36,7 @@ class InteractiveAgent(BaseAgent):
         if task:
             self._active_task = task
             self._early_exit_nudges = 0
+            self._keep_going_nudges = 0
         self._awaiting_new_task = False
         self._restore_checkpoint()
         if not resuming:
@@ -45,16 +49,23 @@ class InteractiveAgent(BaseAgent):
             self._load_agent_memory()
         self._replay_crash_lesson()
         source = source if source is not None else StdinSteer()
-        if not resuming and getattr(self, "checkpoint_store", None) is not None:
-            self._save_checkpoint()
+        # Do not synthesize a checkpoint before any real work — that issues a
+        # blocking model call on startup and looks like a hang.
+        if self._run_started_at is None:
+            self._begin_budget_clock()
+        if self.spend_budget and task and not any(
+            message.get("role") == "system" and "Spend-budget mode is on" in str(message.get("content") or "")
+            for message in self.context.messages()
+        ):
+            self.add_to_context({"role": "system", "content": self._budget_briefing()})
         waiting_for_user = False
         result: dict | list = {}
         while True:
-            if self.max_cost_usd is not None and self.cost_usd >= self.max_cost_usd:
+            budget_exit = self._budget_exit()
+            if budget_exit is not None:
                 self._save_checkpoint()
-                # Return the standard terminal status so the CLI reports why
-                # the interactive session stopped, even after an answer.
-                return {"role": "exit", "content": "CostLimitExceeded", "cost_usd": self.cost_usd}
+                return budget_exit
+            self._set_steer_waiting(source, waiting_for_user)
             lines = self._read_turn(source, waiting_for_user)
             if lines is None:
                 self._save_checkpoint()
@@ -68,6 +79,7 @@ class InteractiveAgent(BaseAgent):
             while self._awaiting_new_task and not lines:
                 # A /new command resets the transcript; do not make a model
                 # request until the user supplies the new task.
+                self._set_steer_waiting(source, True)
                 line = source.wait()
                 if line is None:
                     self._save_checkpoint()
@@ -84,15 +96,39 @@ class InteractiveAgent(BaseAgent):
                 self._awaiting_new_task = False
             for line in lines:
                 self.add_to_context({"role": "user", "content": line})
+            if lines:
+                # Follow-up steers become the active task so persistence gates
+                # apply to what the user just asked, not only the first prompt.
+                self._active_task = lines[-1]
+                self._early_exit_nudges = 0
+                self._keep_going_nudges = 0
+            if not waiting_for_user:
+                self._set_steer_waiting(source, False)
             result = self.step()
-            waiting_for_user = isinstance(result, dict) and result.get("role") != "exit"
             if isinstance(result, dict) and result.get("role") == "exit":
                 self._save_checkpoint()
                 return result
-            if waiting_for_user and not result.get("tool_calls"):
-                self._save_checkpoint()
+            # Spend remaining cost/time before waiting on the user again, unless
+            # this is a verified/honest finish that should be respected.
+            if (
+                self.spend_budget
+                and isinstance(result, dict)
+                and result.get("role") != "exit"
+                and self._budget_remaining()
+                and not self._should_accept_finish(result)
+            ):
+                if on_result is not None:
+                    on_result(result)
+                self._inject_budget_keep_going()
+                waiting_for_user = False
+                continue
+            waiting_for_user = isinstance(result, dict) and result.get("role") != "exit"
+            # Show the turn before checkpoint synthesis so a slow handoff model
+            # call cannot hide the answer.
             if waiting_for_user and on_result is not None:
                 on_result(result)
+            if waiting_for_user and not result.get("tool_calls"):
+                self._save_checkpoint()
 
 
     def _handle_commands(self, lines: list[str], source) -> list[str] | None:
@@ -100,7 +136,7 @@ class InteractiveAgent(BaseAgent):
         for line in lines:
             command = line.strip()
             if command == "/help":
-                print("Commands: /help, /status, /diff, /details [number], /feedback [text] [--fix], /compact, /checkpoint, /save, /resume [query], /new, /exit", file=sys.stderr)
+                print("Commands: /help, /status, /diff, /details [number], /compact, /checkpoint, /save, /resume [query], /new, /exit", file=sys.stderr)
                 print("Resume from another terminal with: clu --resume-session [query]", file=sys.stderr)
             elif command == "/details" or command.startswith("/details "):
                 display = getattr(self, "terminal_display", None)
@@ -108,30 +144,6 @@ class InteractiveAgent(BaseAgent):
                     print("Details are only available in terminal display mode.", file=sys.stderr)
                 else:
                     display.show_details(command[len("/details"):].strip())
-            elif command == "/feedback" or command.startswith("/feedback "):
-                feedback = command[len("/feedback"):].strip()
-                fix = feedback.endswith(" --fix")
-                if fix:
-                    feedback = feedback[:-6].rstrip()
-                if not feedback:
-                    try:
-                        feedback = input("Feedback (blank cancels): ").strip()
-                    except EOFError:
-                        feedback = ""
-                if feedback:
-                    from clu.feedback import FeedbackStore
-                    store = FeedbackStore(self._feedback_directory())
-                    item = store.add(feedback, session=getattr(self.context, "path", None))
-                    print(f"Feedback saved: {item['id']} ({store.path})", file=sys.stderr)
-                    if fix:
-                        subagent = next((t for t in self.tools if getattr(t, "name", None) == "subagent"), None)
-                        if subagent is None:
-                            print("No sub-agent configured; feedback remains saved.", file=sys.stderr)
-                        else:
-                            result = subagent.call({"task": self._feedback_fix_task(item)})
-                            print("Sub-agent result:\n" + str(result), file=sys.stderr)
-                else:
-                    print("Feedback cancelled.", file=sys.stderr)
             elif command == "/status":
                 print(f"Loops this run: {self.loop_count}; cost: ${self.cost_usd:.4f}; tools: {len(self.tool_call_history)}", file=sys.stderr)
             elif command in {"/checkpoint", "/save"}:
@@ -143,6 +155,7 @@ class InteractiveAgent(BaseAgent):
                 self.context.clear()
                 self._active_task = ""
                 self._early_exit_nudges = 0
+                self._keep_going_nudges = 0
                 self._awaiting_new_task = True
                 self.add_to_context({"role": "system", "content": self.system_prompt})
                 print("Started a fresh conversation. What should we work on?", file=sys.stderr)
@@ -171,22 +184,6 @@ class InteractiveAgent(BaseAgent):
             else:
                 kept.append(line)
         return kept
-
-    def _feedback_directory(self):
-        from pathlib import Path
-        cwd = next((getattr(tool, "cwd", None) for tool in self.tools if getattr(tool, "cwd", None)), os.getcwd())
-        root = Path(cwd).expanduser().resolve()
-        while not (root / ".git").exists() and root.parent != root:
-            root = root.parent
-        return root / ".clu" / "feedback"
-
-    @staticmethod
-    def _feedback_fix_task(item: dict) -> str:
-        return (
-            "Address the following user feedback as a small, focused fix. Inspect and reproduce it if possible, "
-            "make a minimal code and regression-test change, run focused checks, and report paths and evidence. "
-            "Do not commit, push, or perform destructive unrelated changes.\n\nFeedback:\n" + item["text"]
-        )
 
     def _run_git_diff(self) -> None:
         cwd = next((getattr(tool, "cwd", None) for tool in self.tools if getattr(tool, "cwd", None)), os.getcwd())
@@ -239,18 +236,49 @@ class InteractiveAgent(BaseAgent):
             return None
         return lines
 
+    def _set_steer_waiting(self, source, waiting: bool) -> None:
+        if hasattr(source, "set_waiting"):
+            source.set_waiting(waiting)
+        display = getattr(self, "terminal_display", None)
+        # StdinSteer paints through its display handle; don't double-print.
+        if display is not None and getattr(source, "display", None) is display:
+            return
+        if display is not None and hasattr(display, "prompt_steer"):
+            display.prompt_steer("idle" if waiting else "busy")
+
 
 class StdinSteer:
-    """Background stdin reader. ``drain`` is non-blocking; ``wait`` blocks."""
+    """Background stdin reader. ``drain`` is non-blocking; ``wait`` blocks.
 
-    def __init__(self, stream=None, prompt_stream=None, before_wait=None):
+    On a TTY, keystrokes are read in cbreak mode so the live ``steer ›`` line
+    can be redrawn after status output. Piped input stays line-buffered.
+    """
+
+    def __init__(self, stream=None, prompt_stream=None, before_wait=None, display=None):
         self.stream = stream if stream is not None else sys.stdin
         self.prompt_stream = prompt_stream if prompt_stream is not None else sys.stderr
+        self.display = display
         self.before_wait = before_wait
         self._queue: queue.Queue = queue.Queue()
         self._closed = False
+        self._waiting = False
+        self._raw = bool(
+            getattr(self.stream, "isatty", lambda: False)()
+            and hasattr(self.stream, "fileno")
+        )
         self._thread = threading.Thread(target=self._read, daemon=True)
         self._thread.start()
+
+    def set_waiting(self, waiting: bool) -> None:
+        self._waiting = bool(waiting)
+        state = "idle" if self._waiting else "busy"
+        if self.display is not None and hasattr(self.display, "prompt_steer"):
+            self.display.prompt_steer(state)
+        elif self._waiting and self.before_wait is not None:
+            self.before_wait()
+        elif self._waiting:
+            self.prompt_stream.write("steer › ")
+            self.prompt_stream.flush()
 
     def drain(self) -> list[str]:
         lines = []
@@ -267,24 +295,87 @@ class StdinSteer:
     def wait(self) -> str | None:
         if self._closed:
             return None
-        if self.before_wait is not None:
-            self.before_wait()
-        else:
-            self.prompt_stream.write("steer › ")
-            self.prompt_stream.flush()
+        if not self._waiting:
+            self.set_waiting(True)
+        elif self.display is None:
+            if self.before_wait is not None:
+                self.before_wait()
+            else:
+                self.prompt_stream.write("steer › ")
+                self.prompt_stream.flush()
         item = self._queue.get()
         if item is None:
             self._closed = True
             return None
         return item
 
+    def _submit(self, line: str) -> None:
+        text = line.rstrip("\n")
+        if not self._waiting and self.display is not None and hasattr(self.display, "note_steer_queued"):
+            if text.strip():
+                self.display.note_steer_queued(text.strip())
+        elif self.display is not None and hasattr(self.display, "set_steer_draft"):
+            self.display.set_steer_draft("")
+        self._queue.put(text)
+
+    def _set_draft(self, text: str) -> None:
+        if self.display is not None and hasattr(self.display, "set_steer_draft"):
+            self.display.set_steer_draft(text)
+
     def _read(self) -> None:
+        if self._raw:
+            try:
+                self._read_raw()
+                return
+            except Exception:
+                # Fall back to line-buffered reading if raw mode is unavailable.
+                pass
         while True:
             line = self.stream.readline()
             if line == "":
                 self._queue.put(None)
                 return
-            self._queue.put(line.rstrip("\n"))
+            self._submit(line.rstrip("\n"))
+
+    def _read_raw(self) -> None:
+        fd = self.stream.fileno()
+        old = termios.tcgetattr(fd)
+        buf: list[str] = []
+        try:
+            tty.setcbreak(fd)
+            while True:
+                ready, _, _ = select.select([fd], [], [], 0.1)
+                if not ready:
+                    continue
+                data = os.read(fd, 1)
+                if data == b"":
+                    self._queue.put(None)
+                    return
+                if data in (b"\n", b"\r"):
+                    line = "".join(buf)
+                    buf.clear()
+                    self._submit(line)
+                    continue
+                if data in (b"\x7f", b"\b"):
+                    if buf:
+                        buf.pop()
+                        self._set_draft("".join(buf))
+                    continue
+                if data == b"\x04" and not buf:
+                    self._queue.put(None)
+                    return
+                try:
+                    char = data.decode(self.stream.encoding or "utf-8", errors="ignore")
+                except Exception:
+                    continue
+                if char and char.isprintable():
+                    buf.append(char)
+                    self._set_draft("".join(buf))
+        finally:
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            except termios.error:
+                pass
 
 
 def _meaningful(lines) -> list[str]:

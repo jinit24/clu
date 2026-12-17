@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 
@@ -24,7 +25,10 @@ class BashTool:
             "type": "function",
             "name": "bash",
             "description": (
-                "Run a shell command in the local repository checkout. "
+                "General local shell in the repository checkout (cwd). Use for "
+                "repo inspection, builds/tests, and OS actions the user asks for "
+                "(for example opening apps with `open -a` on macOS or "
+                "`xdg-open`/`google-chrome` on Linux). "
                 f"stdout and stderr are each kept up to {limit} characters; "
                 "the rest is discarded."
             ),
@@ -63,8 +67,9 @@ class BashTool:
         self.max_output_chars = max_output_chars
         self.debug = debug
         self.debug_stream = debug_stream if debug_stream is not None else sys.stderr
-        # Set by the terminal display so command output is printed while it runs.
+        # Optional live-output / cancel hooks for callers that need streaming.
         self.on_output = None
+        self.interrupt_event = None
 
     def call(self, args: dict) -> dict:
         command = args["command"]
@@ -81,7 +86,7 @@ class BashTool:
                 "truncated": False,
             }
 
-        if self.on_output is not None:
+        if self.on_output is not None or self.interrupt_event is not None:
             return self._call_streaming(command)
 
         try:
@@ -145,12 +150,23 @@ class BashTool:
         for thread in threads:
             thread.start()
         timed_out = False
+        interrupted = False
+        deadline = time.monotonic() + self.timeout_seconds
         try:
-            try:
-                process.wait(timeout=self.timeout_seconds)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                self._stop_process(process)
+            while process.poll() is None:
+                if self.interrupt_event is not None and self.interrupt_event.is_set():
+                    interrupted = True
+                    self._stop_process(process)
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    self._stop_process(process)
+                    break
+                try:
+                    process.wait(timeout=min(0.05, remaining))
+                except subprocess.TimeoutExpired:
+                    pass
         finally:
             if process.poll() is None:
                 self._stop_process(process)
@@ -163,13 +179,16 @@ class BashTool:
             timed_out=timed_out,
             why="streaming reader decoded stdout and stderr as text",
         )
-        return self._result(
+        result = self._result(
             command,
-            None if timed_out else process.returncode,
+            None if timed_out or interrupted else process.returncode,
             "".join(stdout_parts),
             "".join(stderr_parts),
             timed_out=timed_out,
         )
+        if interrupted:
+            result["interrupted"] = True
+        return result
 
     def _read_pipe(self, pipe, parts: list[str], stream_name: str) -> None:
         try:
@@ -184,10 +203,17 @@ class BashTool:
         if process.poll() is not None:
             return
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
-            process.kill()
-        process.wait()
+            process.terminate()
+        try:
+            process.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                process.kill()
+            process.wait()
 
     def _result(self, command: str, exit_code, stdout, stderr, timed_out: bool) -> dict:
         bounded_stdout, stdout_truncated = self._bound(stdout)

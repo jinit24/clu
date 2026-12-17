@@ -58,6 +58,15 @@ Resilience layers for long runs:
 4. Harbor **`agent_timeout_multiplier`** — stretches task wall clock (900s → 1800s).
 5. Harbor job **`retry.include_exceptions`** — Docker/env start flakes only.
 
+Optional adversarial pairs (opt-in; separate prompts; parent executes, pair
+diagnoses/verifies):
+
+```sh
+export CLU_TB_ADVERSARIAL_PAIRS=1
+# Soft consensus gate is off by default for TB; set to 1 to nudge harder:
+# export CLU_TB_REQUIRE_PAIR_CONSENSUS=1
+```
+
 Requires Harbor, Docker/Colima, and model credentials. Smoke a few tasks with
 `-i task-name` before a full run.
 

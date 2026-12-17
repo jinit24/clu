@@ -6,6 +6,22 @@ import unittest
 
 
 class CliTest(unittest.TestCase):
+    def _env(self, cwd: Path | None = None, **extra) -> dict:
+        from tempfile import TemporaryDirectory
+        # Mailbox state lives under CLU_HOME; keep CLI tests off the real home dir.
+        home = getattr(self, "_clu_home", None)
+        if home is None:
+            self._clu_home_dir = TemporaryDirectory()
+            self.addCleanup(self._clu_home_dir.cleanup)
+            self._clu_home = self._clu_home_dir.name
+            home = self._clu_home
+        env = {
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            "CLU_HOME": home,
+            **extra,
+        }
+        return env
+
     def test_demo_model_cli_runs_without_api_key(self):
         result = subprocess.run(
             [
@@ -16,11 +32,12 @@ class CliTest(unittest.TestCase):
                 "--model-provider",
                 "demo",
                 "--max-loops",
-                "1",
+                "2",
                 "--display",
                 "plain",
+                "--no-interactive",
             ],
-            env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+            env=self._env(),
             text=True,
             capture_output=True,
         )
@@ -43,7 +60,7 @@ class CliTest(unittest.TestCase):
                         "--model-provider", "demo", "--interactive",
                         "--session-file", str(session), *extra,
                     ],
-                    input="", env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}, text=True,
+                    input="", env=self._env(), text=True,
                     capture_output=True, timeout=5,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -59,7 +76,7 @@ class CliTest(unittest.TestCase):
         from pathlib import Path
 
         with TemporaryDirectory() as directory:
-            env = {"PYTHONPATH": str(Path.cwd() / "src")}
+            env = self._env(PYTHONPATH=str(Path.cwd() / "src"))
             first = subprocess.run(
                 [sys.executable, "-m", "clu.run", "say hello world", "--model-provider", "demo", "--interactive"],
                 input="", env=env, text=True, capture_output=True, timeout=5, cwd=directory,
@@ -101,7 +118,7 @@ class CliTest(unittest.TestCase):
                 "plain",
             ],
             input="",
-            env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+            env=self._env(),
             text=True,
             capture_output=True,
             timeout=5,

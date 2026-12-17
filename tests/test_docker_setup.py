@@ -43,7 +43,8 @@ class DockerSetupTests(unittest.TestCase):
         self.assertIn("actions/setup-python", workflow_text)
         self.assertIn("python -m unittest discover -s tests", workflow_text)
         self.assertIn("docker build", workflow_text)
-        self.assertIn("run_demo_swebench", workflow_text)
+        self.assertNotIn("swebench_cli", workflow_text)
+        self.assertNotIn("run_demo_swebench", workflow_text)
 
 
 if __name__ == "__main__":

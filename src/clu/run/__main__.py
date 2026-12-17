@@ -5,6 +5,7 @@ import shlex
 import os
 import sys
 
+from clu.agents.budget import parse_duration_seconds
 from clu.agents.interactive import InteractiveAgent, StdinSteer
 from clu.context import JsonlContext
 from clu.context.sessions import SessionStore
@@ -23,6 +24,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mcp-config", default=None, help="JSON MCP stdio server config (or set CLU_MCP_CONFIG); servers execute with your OS permissions")
     parser.add_argument("--max-loops", type=int, default=5)
     parser.add_argument("--max-cost", type=float, default=None, help="Stop after this USD spend (unlimited by default)")
+    parser.add_argument(
+        "--max-time",
+        default=None,
+        help="Stop after this wall-clock duration (seconds, or 30s/5m/1h)",
+    )
+    parser.add_argument(
+        "--spend-budget",
+        action="store_true",
+        help="Keep working until --max-cost and/or --max-time is exhausted instead of stopping at the first answer",
+    )
+    parser.add_argument(
+        "--adversarial-pairs",
+        action="store_true",
+        help="Opt in: main agent verifies; launch challenger+skeptic pairs via subagent start_pair (separate prompts)",
+    )
     parser.add_argument("--schedule-root", default="schedules", help="Directory for scheduled jobs (default: ./schedules); set empty to disable scheduling")
     parser.add_argument("--session-file", default=None, help="Persist conversation messages as JSONL (advanced; use --session for named repo-local sessions)")
     parser.add_argument("--session", default=None, help="Resume a named session stored under .clu/sessions")
@@ -34,11 +50,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume-file", dest="resume_file", action="store_true", help="Resume history from --session-file")
     parser.add_argument("--fresh", action="store_true", help="With no task, start a fresh interactive conversation")
     parser.add_argument("--debug", action="store_true")
-    parser.add_argument(
+    interactive = parser.add_mutually_exclusive_group()
+    interactive.add_argument(
         "--interactive",
+        dest="interactive",
         action="store_true",
-        help="Keep the session open until /exit or end of input. --max-loops does not apply. Lines typed during a tool call are added before the next model call.",
+        help="Keep the session open until /exit or end of input (default). --max-loops does not apply.",
     )
+    interactive.add_argument(
+        "--no-interactive",
+        dest="interactive",
+        action="store_false",
+        help="Run one task and exit without waiting for follow-up input.",
+    )
+    parser.set_defaults(interactive=True)
     parser.add_argument("--display", choices=["plain", "terminal"], default="terminal", help="Output format (plain is JSON for scripts)")
     parser.add_argument("--verbosity", choices=["quiet", "normal", "verbose"], default="normal", help="Terminal output detail; default hides routine chatter")
     parser.add_argument(
@@ -142,6 +167,11 @@ def run_task_command(args, display) -> dict:
         agent_kwargs["checkpoint_store"] = CheckpointStore(context.path)
     if args.interactive:
         agent_kwargs["agent_cls"] = InteractiveAgent
+    max_time_seconds = None
+    if getattr(args, "max_time", None):
+        max_time_seconds = parse_duration_seconds(args.max_time)
+    if args.spend_budget and args.max_cost is None and max_time_seconds is None:
+        raise ValueError("--spend-budget requires --max-cost and/or --max-time")
     agent = build_agent(
         model_provider=args.model_provider,
         model=args.model,
@@ -149,6 +179,9 @@ def run_task_command(args, display) -> dict:
         mcp_config=args.mcp_config or os.environ.get("CLU_MCP_CONFIG"),
         max_cost=args.max_cost,
         max_loops=args.max_loops,
+        max_time_seconds=max_time_seconds,
+        spend_budget=bool(args.spend_budget),
+        adversarial_pairs=bool(args.adversarial_pairs),
         api_key_env_var=args.api_key_env_var,
         schedule_root=args.schedule_root or None,
         debug=args.debug,
@@ -171,6 +204,8 @@ def run_task_command(args, display) -> dict:
     if args.interactive:
         steer_kwargs = {}
         if args.display == "terminal":
+            steer_kwargs["display"] = display
+            # Keep before_wait for plain/legacy callers; terminal uses display.
             steer_kwargs["before_wait"] = display.prompt_steer
         result = agent.run(args.task, source=StdinSteer(**steer_kwargs), on_result=on_result)
     else:
@@ -200,7 +235,21 @@ def main(argv: list[str] | None = None) -> int:
         print("\nResume a saved conversation: clu --resume-session [search text]")
         return 0
     args = parser.parse_args(argv)
+    if args.cwd is None:
+        args.cwd = os.getcwd()
+    # Interactive sessions are the default for a human at a terminal. When a
+    # one-shot task is piped/non-TTY, don't unexpectedly start a steering loop.
+    # Explicit --interactive opts back in, and --no-interactive always opts out.
+    explicitly_interactive = "--interactive" in argv
+    explicitly_one_shot = "--no-interactive" in argv
+    has_persistent_session = bool(args.session or args.session_file or args.resume_file or args.resume_session or args.resume_latest or args.fresh)
+    if args.task is not None and not sys.stdin.isatty() and not explicitly_interactive and not has_persistent_session:
+        args.interactive = False
+    if explicitly_one_shot:
+        args.interactive = False
     display = build_display(args.display, args.expand, verbosity=args.verbosity)
+    if args.interactive and args.display == "terminal":
+        display.show_banner()
     payload = run_task_command(args, display)
     turns_shown = payload.pop("turns_shown", False)
     if args.display == "terminal" and args.interactive and turns_shown:

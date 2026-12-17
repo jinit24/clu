@@ -97,13 +97,12 @@ class ScheduleTest(unittest.TestCase):
             schedule_root=str(self.root),
         )
 
-        expected = {"bash", "repo_bug_map", "memory", "web_search", "web_fetch", "schedule", "subagent"}
+        expected = {"bash", "memory", "web_search", "web_fetch", "schedule", "subagent", "mailbox"}
         self.assertEqual(set(plain.tools), expected)
         self.assertEqual(set(scheduled.tools), expected)
         disabled = build_agent(model_provider="demo", model="gpt-4o-mini", cwd=str(self.cwd),
                                max_cost=1, max_loops=1, schedule_root=None)
         self.assertNotIn("schedule", disabled.tools)
-        self.assertIn("repo_bug_map", disabled.tools)
 
     def test_schedule_tool_uses_explicit_first_run_time(self):
         tool = ScheduleTool(root=self.root, cwd=str(self.cwd), model_provider="demo", clock=lambda: NOW)

@@ -32,7 +32,8 @@ class PlainDisplay:
     def on_status(self, text: str) -> None: pass
     def on_activity(self, activity: str) -> None: pass
     def begin_tool(self) -> None: pass
-    def prompt_steer(self) -> None: pass
+    def prompt_steer(self, state: str | None = None) -> None: pass
+    def show_banner(self) -> None: pass
 
     def on_turn_result(self, result: dict, *, cost_usd: float, loops: int, tool_calls: list) -> None: pass
     def finish_session(self, payload: dict) -> None: pass
@@ -78,6 +79,12 @@ class TerminalDisplay:
         self._context_count = 0
         self._tool_count = 0
         self._started = time.monotonic()
+        # Live steer line: redrawn after status/tool output so it stays visible
+        # while the agent is busy. Draft text is whatever the person has typed.
+        self._steer_live = False
+        self._steer_state = "idle"
+        self._steer_draft = ""
+        self._steer_on_line = False
 
     def on_activity(self, activity: str) -> None:
         if self.verbosity == "quiet":
@@ -168,13 +175,43 @@ class TerminalDisplay:
             prefix = ("|" if stream_name == "stdout" else "| stderr") if self.expand else ("│" if self.unicode else "|")
             self._write(self._dim(f"    {prefix} {_one_line(line.rstrip(), max(20, self._width() - 16))}"))
 
-    def prompt_steer(self) -> None:
+    def prompt_steer(self, state: str | None = None) -> None:
+        if state is None:
+            state = "idle"
+        if state not in {"idle", "busy"}:
+            raise ValueError("steer state must be idle or busy")
+        state_changed = state != self._steer_state or not self._steer_live
+        self._steer_state = state
         if self.cost_usd:
             self.cost_known = True
-        if self.verbosity != "quiet":
-            self._write(self._dim(f"{self._money()}  ·  enter a message (/help for commands)"))
-        self.stream.write("steer › " if self.unicode else "steer > ")
-        self.stream.flush()
+        self._steer_live = True
+        with self._lock:
+            self._draw_steer_unlocked(with_hint=state_changed)
+
+    def set_steer_draft(self, text: str) -> None:
+        self._steer_draft = str(text or "")
+        if self._steer_live:
+            with self._lock:
+                self._draw_steer_unlocked(with_hint=False)
+
+    def note_steer_queued(self, text: str) -> None:
+        """Confirm a mid-turn steer was queued, then show an empty busy prompt."""
+        line = str(text or "").strip()
+        self._steer_draft = ""
+        self._steer_state = "busy"
+        self._steer_live = True
+        with self._lock:
+            self._clear_steer_line_unlocked()
+            if self.verbosity != "quiet" and line:
+                queued = f"queued · applies after this step: {_one_line(line, max(20, self._width() - 36))}"
+                self.stream.write(self._encode_stream_text(self._dim(queued)) + "\n")
+            self._draw_steer_unlocked(with_hint=False)
+
+    def clear_steer(self) -> None:
+        with self._lock:
+            self._clear_steer_line_unlocked()
+            self._steer_live = False
+            self._steer_draft = ""
 
     def on_context(self, messages: list[dict]) -> None:
         if self.verbosity == "quiet" and not self.expand:
@@ -309,6 +346,25 @@ class TerminalDisplay:
             else:
                 self._write(json.dumps(detail.get("content"), indent=2, ensure_ascii=False, default=str))
 
+    def show_banner(self) -> None:
+        """Print a banner(1)-style CLU masthead once at interactive startup."""
+        if self.verbosity == "quiet":
+            return
+        # Hand-rolled figlet-style block letters (ASCII only — no font deps).
+        for line in (
+            " #####  #       #    #",
+            "#     # #       #    #",
+            "#       #       #    #",
+            "#       #       #    #",
+            "#       #       #    #",
+            "#     # #       #    #",
+            " #####  #######  ####",
+        ):
+            self._write(line)
+        sep = " · " if self.unicode else " - "
+        self._write(self._dim(f"local coding agent{sep}type /help"))
+        self._write("")
+
     def on_turn_result(self, result: dict, *, cost_usd: float, loops: int, tool_calls: list) -> None:
         """Render an interactive answer and label cumulative metrics clearly."""
         if self.verbosity != "quiet":
@@ -409,16 +465,48 @@ class TerminalDisplay:
     def _dim(self, text: str) -> str:
         return f"\033[2m{text}\033[0m" if self.color else text
 
+    def _steer_label(self) -> str:
+        return "steer › " if self.unicode else "steer > "
+
+    def _steer_hint(self) -> str:
+        if self._steer_state == "busy":
+            return f"{self._money()}  ·  applies after this step"
+        return f"{self._money()}  ·  enter a message (/help for commands)"
+
+    def _clear_steer_line_unlocked(self) -> None:
+        if not self._steer_on_line:
+            return
+        # Erase the live prompt so log lines do not land mid-input.
+        self.stream.write("\r\033[2K")
+        self._steer_on_line = False
+
+    def _encode_stream_text(self, text: str) -> str:
+        if self.unicode:
+            return text
+        try:
+            encoding = getattr(self.stream, "encoding", None) or "ascii"
+            return text.encode(encoding, errors="replace").decode(encoding)
+        except LookupError:
+            return text.encode("ascii", errors="replace").decode("ascii")
+
+    def _draw_steer_unlocked(self, *, with_hint: bool) -> None:
+        self._clear_steer_line_unlocked()
+        if with_hint and self.verbosity != "quiet":
+            hint = self._encode_stream_text(self._dim(self._steer_hint()))
+            self.stream.write(hint + "\n")
+        prompt = self._encode_stream_text(self._steer_label() + self._steer_draft)
+        self.stream.write(prompt)
+        self.stream.flush()
+        self._steer_on_line = True
+
     def _write(self, text: str) -> None:
-        if not self.unicode:
-            try:
-                encoding = getattr(self.stream, "encoding", None) or "ascii"
-                text = text.encode(encoding, errors="replace").decode(encoding)
-            except LookupError:
-                text = text.encode("ascii", errors="replace").decode("ascii")
+        text = self._encode_stream_text(text)
         with self._lock:
+            self._clear_steer_line_unlocked()
             self.stream.write(text + "\n")
             self.stream.flush()
+            if self._steer_live:
+                self._draw_steer_unlocked(with_hint=False)
 
 
 class _DisplayModel:
@@ -481,14 +569,15 @@ def attach_display(agent, display):
     if isinstance(display, PlainDisplay):
         return agent
     agent.model = _DisplayModel(agent.model, display)
+    agent.terminal_display = display
     from clu.agents.subagent import SubagentTool
 
     for tool in list(agent.tools.values()):
         if isinstance(tool, SubagentTool):
             original = tool.agent_factory
 
-            def factory(original=original, display=display):
-                return attach_display(original(), display)
+            def factory(*args, original=original, display=display, **kwargs):
+                return attach_display(original(*args, **kwargs), display)
 
             tool.agent_factory = factory
         agent.tool_registry.install_runtime(_DisplayTool(tool, display))

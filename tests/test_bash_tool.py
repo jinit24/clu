@@ -160,5 +160,21 @@ class BashToolTest(unittest.TestCase):
         self.assertTrue(any("hello" in line for line in lines))
 
 
+    def test_interrupt_event_stops_running_process(self):
+        import threading
+        import time
+
+        tool = BashTool(timeout_seconds=5)
+        tool.interrupt_event = threading.Event()
+        timer = threading.Timer(0.15, tool.interrupt_event.set)
+        timer.start()
+        started = time.monotonic()
+        result = tool.call({"command": "sleep 10"})
+        timer.join()
+
+        self.assertTrue(result["interrupted"])
+        self.assertLess(time.monotonic() - started, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

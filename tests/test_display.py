@@ -77,6 +77,28 @@ class TerminalDisplayTest(unittest.TestCase):
         display.finish({"result": {"role": "assistant", "content": "done"}, "cost_usd": 0, "loops": 1, "tool_calls": []})
         self.assertEqual(stream.getvalue(), "done\n")
 
+    def test_banner_prints_blocky_clu_and_tagline(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.show_banner()
+        text = stream.getvalue()
+        self.assertIn("#####", text)
+        self.assertRegex(text, r"(?m)^#")
+        self.assertIn("local coding agent", text)
+        self.assertIn("/help", text)
+
+    def test_banner_is_skipped_when_quiet(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, verbosity="quiet")
+        display.show_banner()
+        self.assertEqual(stream.getvalue(), "")
+
+    def test_plain_display_banner_is_a_noop(self):
+        stream = io.StringIO()
+        display = PlainDisplay(stream)
+        display.show_banner()
+        self.assertEqual(stream.getvalue(), "")
+
     def test_model_and_tool_callbacks_deduplicate_by_call_id(self):
         stream = io.StringIO()
         display = TerminalDisplay(stream, color=False)
@@ -228,6 +250,43 @@ class TerminalDisplayTest(unittest.TestCase):
 
         text = stream.getvalue()
         self.assertIn("$0.125", text)
+        self.assertTrue(text.endswith("steer › "))
+
+    def test_busy_steer_prompt_says_applies_after_this_step(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.cost_usd = 0.05
+
+        display.prompt_steer("busy")
+
+        text = stream.getvalue()
+        self.assertIn("applies after this step", text)
+        self.assertIn("$0.05", text)
+        self.assertTrue(text.endswith("steer › "))
+
+    def test_status_write_redraws_busy_steer_with_draft(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.prompt_steer("busy")
+        display.set_steer_draft("look at tests")
+
+        display.on_status("waiting for model")
+
+        text = stream.getvalue()
+        self.assertIn("waiting for model", text)
+        self.assertTrue(text.endswith("steer › look at tests"))
+
+    def test_queued_steer_prints_confirmation_and_clears_draft(self):
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        display.prompt_steer("busy")
+        display.set_steer_draft("look at tests")
+
+        display.note_steer_queued("look at tests")
+
+        text = stream.getvalue()
+        self.assertIn("queued", text.lower())
+        self.assertIn("look at tests", text)
         self.assertTrue(text.endswith("steer › "))
 
     def test_tool_call_is_shown_before_the_tool_starts(self):

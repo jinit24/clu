@@ -387,64 +387,6 @@ class BaseAgentTest(unittest.TestCase):
         ]
         self.assertEqual(user_messages, ["second"])
 
-    def test_run_nudges_instead_of_early_exit_on_open_ended_task(self):
-        tool = FakeTool()
-        register = (
-            "## Contract register\n"
-            "- core: write_usage doc — usage line when args empty\n"
-            "- types: Path doc — resolve_path + symlinks\n"
-            "- parser: CLI docs — envvar + flag_value\n"
-        )
-        model = FakeModel(
-            [
-                {
-                    "role": "assistant",
-                    "content": "Implemented one repository-discoverable bug fix.",
-                },
-                {"role": "assistant", "content": register},
-                *[
-                    {
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": [{"name": "echo", "args": {"value": str(i)}}],
-                    }
-                    for i in range(8)
-                ],
-                {
-                    "role": "assistant",
-                    "content": "Implemented one repository-discoverable bug fix. compileall passed.",
-                },
-                {
-                    "role": "assistant",
-                    "content": (
-                        "Fixed two contract mismatches. Remaining candidates in cli/ "
-                        "were left unfixed; blocked by missing pytest."
-                    ),
-                },
-            ]
-        )
-        agent = BaseAgent(model=model, tools=[tool])
-        agent.max_loop_count = 20
-        task = "Fix all discoverable bugs; find as many as you can."
-
-        result = agent.run(task)
-
-        self.assertIn("Remaining candidates", result["content"])
-        self.assertGreaterEqual(agent._early_exit_nudges, 1)
-        self.assertEqual(len(tool.calls), 8)
-        nudge_contents = [
-            message["content"]
-            for message in agent.context.messages()
-            if message["role"] == "user"
-            and (
-                "open-ended or under-researched" in message["content"]
-                or "expected-versus-observed" in message["content"]
-                or "inspect the work with tools" in message["content"]
-                or "test pass counts" in message["content"]
-            )
-        ]
-        self.assertGreaterEqual(len(nudge_contents), 1)
-
     def test_tool_exception_is_recorded_and_returned_to_the_model(self):
         with tempfile.TemporaryDirectory() as directory:
             tool = CrashingTool()
@@ -496,6 +438,82 @@ class BaseAgentTest(unittest.TestCase):
             self.assertTrue(any("Repair the cause" in text for text in first_text))
             self.assertTrue(any("rm -rf .clu" in text for text in first_text))
             self.assertFalse(any("Repair the cause" in text for text in second_text))
+
+
+    def test_rejects_capability_denial_and_keeps_pushing(self):
+        model = FakeModel(
+            [
+                {
+                    "role": "assistant",
+                    "content": "I don't have any tools to open Chrome.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"name": "echo", "args": {"value": "open"}}],
+                },
+                {"role": "assistant", "content": "Opened."},
+                {"role": "assistant", "content": "Opened and verified."},
+            ]
+        )
+        tool = FakeTool()
+        agent = BaseAgent(model=model, tools=[tool], max_early_exit_nudges=6, max_keep_going_nudges=1)
+        agent.max_loop_count = 8
+
+        result = agent.run("Open Google Chrome")
+
+        self.assertEqual(result["content"], "Opened and verified.")
+        self.assertEqual(tool.calls, [{"value": "open"}])
+        nudge_texts = [
+            message["content"]
+            for message in agent.context.messages()
+            if message.get("role") == "user"
+        ]
+        self.assertTrue(any("Do not claim tools are unavailable" in text for text in nudge_texts))
+        self.assertTrue(any("Don't ask me" in text for text in nudge_texts))
+        self.assertTrue(any("`echo`" in text for text in nudge_texts))
+
+    def test_keep_going_nudge_mimics_user_after_claimed_finish(self):
+        model = FakeModel(
+            [
+                {"role": "assistant", "content": "Done. That should be enough."},
+                {"role": "assistant", "content": "Deeper result after the push."},
+            ]
+        )
+        tool = FakeTool()
+        agent = BaseAgent(model=model, tools=[tool], max_keep_going_nudges=1)
+        agent.max_loop_count = 4
+
+        result = agent.run("Investigate the flaky payment retry path in depth")
+
+        self.assertEqual(result["content"], "Deeper result after the push.")
+        nudge_texts = [
+            message["content"]
+            for message in agent.context.messages()
+            if message.get("role") == "user"
+        ]
+        self.assertTrue(any("Don't ask me" in text and "Go deeper" in text for text in nudge_texts))
+
+    def test_keep_going_nudges_even_simple_answers(self):
+        model = FakeModel(
+            [
+                {"role": "assistant", "content": "4"},
+                {"role": "assistant", "content": "4, because 2+2=4."},
+            ]
+        )
+        agent = BaseAgent(model=model, tools=[FakeTool()], max_keep_going_nudges=1)
+        agent.max_loop_count = 4
+
+        result = agent.run("What is 2+2?")
+
+        self.assertEqual(result["content"], "4, because 2+2=4.")
+        self.assertEqual(len(model.seen_messages), 2)
+        nudge_texts = [
+            message["content"]
+            for message in agent.context.messages()
+            if message.get("role") == "user"
+        ]
+        self.assertTrue(any("Don't ask me" in text for text in nudge_texts))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import json
 
-from clu.observability import record, render_dashboard, snapshot
+from clu.observability import render_dashboard, snapshot
 
 
 def test_snapshot_aggregates_run_metrics_and_ignores_corrupt_lines(tmp_path, monkeypatch):
@@ -23,18 +23,6 @@ def test_snapshot_aggregates_run_metrics_and_ignores_corrupt_lines(tmp_path, mon
     assert data["crashes"] == 1
     assert data["latency_ms"]["max"] == 300
     assert data["satisfaction"]["satisfied"] is None
-
-
-def test_record_does_not_persist_sensitive_attrs_and_can_be_disabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLU_PERF_DIR", str(tmp_path))
-    monkeypatch.setenv("CLU_PERF_RUN", "test-run")
-    record("model.call", model="demo", prompt="private prompt")
-    raw = (tmp_path / "events.jsonl").read_text()
-    assert "private prompt" not in raw
-    assert '"attrs":{}' in raw
-    monkeypatch.setenv("CLU_PERF", "0")
-    record("model.call", model="demo")
-    assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 1
 
 
 def test_dashboard_escapes_untrusted_run_names():

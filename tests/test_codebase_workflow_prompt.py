@@ -55,6 +55,23 @@ class CodebaseWorkflowPromptTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, prompt)
 
+    def test_substantive_research_uses_a_communicating_skeptical_pair(self):
+        for phrase in (
+            "use exactly two delegated agents as a pair",
+            "one **researcher**",
+            "one **tester**",
+            "communicate directly through the shared mailbox",
+            "evidence-based consensus",
+            "Consensus must not be manufactured",
+            "parallel, disconnected reports",
+            "Be persistent and finish the user's task",
+            "try a meaningfully different supported route",
+            "persistence means making progress, not looping",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, BASE_AGENT_SYSTEM_PROMPT)
+
+
     def test_sweep_guidance_preserves_user_work_and_requires_bounded_search(self):
         self.assertIn("Preserve existing user changes", BASE_AGENT_SYSTEM_PROMPT)
         self.assertIn("exclude generated/vendor directories", BASE_AGENT_SYSTEM_PROMPT)

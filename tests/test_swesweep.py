@@ -33,12 +33,11 @@ class SweSweepAdapterTest(unittest.TestCase):
 
 
 class SweSweepUnitTest(unittest.TestCase):
-    def test_localized_instruction_requires_business_contract_audit(self):
+    def test_localized_instruction_requests_contract_evidence(self):
         text = swesweep.localize_instruction("Inspect the repository.", "/repo", Path("/tmp/repo"))
-        self.assertIn("Required contract-first investigation", text)
-        self.assertIn("behavioral contract ledger", text)
-        self.assertIn("Required completion gate", text)
-        self.assertIn("not the definition of correctness", text)
+        self.assertIn("Investigation notes", text)
+        self.assertIn("public docs/API contracts", text)
+        self.assertIn("focused tests or a small probe", text)
 
     def test_missing_root_raises(self):
         with self.assertRaises(FileNotFoundError):

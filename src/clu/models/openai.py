@@ -33,7 +33,7 @@ class OpenAIModel:
         openai_client_factory: Callable | None = None,
         input_cost_per_million_tokens: float = 0.10,
         output_cost_per_million_tokens: float = 0.50,
-        reasoning_effort: str | None = "low",
+        reasoning_effort: str | None = "high",
         context_window_tokens: int | None = None,
         max_input_tokens: int | None = None,
         max_retries: int = 5,

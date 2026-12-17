@@ -79,6 +79,17 @@ _LEGITIMATE_EXIT_MARKERS = (
     "stopped short",
 )
 
+# Finishes that earned a stop even when spend-budget still has room.
+_VERIFIED_COMPLETION_PATTERNS = (
+    r"\bverified\b",
+    r"\btests? (?:pass|passed|green)\b",
+    r"\bpassing (?:tests?|suite)\b",
+    r"\bremaining limitations?\b",
+    r"\bhere(?:'s| is) what (?:changed|i (?:did|changed|fixed|verified))\b",
+    r"\bcompleted (?:the )?(?:fix|change|task|request)\b",
+    r"\bfinal (?:diff|result|answer)\b",
+)
+
 # Voluntary finish that clearly treats one speculative fix as completion.
 _PREMATURE_SINGLE_FIX = (
     "implemented one",
@@ -135,6 +146,79 @@ NO_RESEARCH_NUDGE = (
     "and runnable tests. Do not conclude from an uninspected guess."
 )
 
+CAPABILITY_DENIAL_NUDGE = (
+    "Do not claim tools are unavailable. Function tools are already provided this turn. "
+    "Use them now: `bash` is a general local shell (repo cwd) for OS actions such as "
+    "opening apps (`open -a 'Google Chrome' …` on macOS, `xdg-open`/`google-chrome` on "
+    "Linux), running commands, and inspecting the environment. Prefer a concrete tool "
+    "call over asking the user to do it. If a call fails, report the exact error and try "
+    "a different supported route."
+)
+
+ACTION_WITHOUT_TOOLS_NUDGE = (
+    "This request needs local action. Call a tool before answering—usually `bash` for "
+    "shell/OS work, or another provided tool that fits. Do not finish with a capability "
+    "disclaimer; try a concrete command and report what happened."
+)
+
+GAVE_UP_NUDGE = (
+    "Do not stop or hand the work back to the user yet. Tools are available—use them to "
+    "make progress now. Prefer `bash` for local shell/OS actions and inspection. If a "
+    "route fails, try a meaningfully different supported approach and report exact "
+    "errors. Only finish after you have tried, or after stating what remains blocked "
+    "with evidence from those attempts."
+)
+
+# Mimics a demanding user follow-up after the agent claims it is done.
+KEEP_GOING_NUDGE = (
+    "Don't ask me — keep going. You have everything you need to push this further. "
+    "Go deeper; better results are needed. Improve the answer with more concrete "
+    "work, stronger evidence, and tool use where it helps—do not stop or hand "
+    "work back to me yet."
+)
+
+# Opt-in adversarial pairs: finish only after a pair outcome is visible.
+NO_PAIR_CONSENSUS_NUDGE = (
+    "Adversarial pair mode is on and a pair was started, but there is still no "
+    "CONSENSUS: or UNRESOLVED: outcome in context. Poll/message the pair, require "
+    "them to debate via mailbox, then cite CONSENSUS: or explain UNRESOLVED: "
+    "before finishing. Do not present a worker draft as verified truth."
+)
+
+_CAPABILITY_DENIAL_PATTERNS = (
+    r"\bdon'?t have (?:any )?tools?\b",
+    r"\bdo not have (?:any )?tools?\b",
+    r"\bno (?:access to |available )?tools?\b",
+    r"\btools? (?:are|is) (?:not |un)available\b",
+    r"\bwithout (?:any )?(?:tool|browser|gui|desktop) access\b",
+    r"\bcan(?:not|'t) (?:use|open|launch|access|control|drive)\b.{0,40}\b(?:tool|browser|chrome|gui|desktop)\b",
+    r"\bno (?:browser|chrome|gui|desktop) tool\b",
+    r"\bi(?:'m| am) (?:just|only) (?:a )?text(?:-|\s)based\b",
+    r"\bi(?:'m| am) unable to (?:use|open|launch|access|control)\b",
+)
+
+# Voluntary stops that defer work or claim inability without trying tools.
+_GIVE_UP_PATTERNS = (
+    r"\bas an ai(?:\s+language model)?\b",
+    r"\bi(?:'m| am) (?:not |un)able to\b",
+    r"\bi can(?:not|'t)\b",
+    r"\bi don'?t have (?:the )?(?:ability|access|capability|permission)\b",
+    r"\byou(?:'ll| will) need to\b",
+    r"\byou (?:should|can|must) (?:run|open|launch|execute|do)\b",
+    r"\bplease (?:run|open|launch|execute|do) (?:that|it|this|the)\b",
+    r"\bwithout (?:direct )?access\b",
+    r"\bi lack (?:the )?(?:ability|access|tools?)\b",
+)
+
+_ACTION_REQUEST_RE = re.compile(
+    r"\b(?:open|launch|start|run|use|install|browse|navigate|execute|click|type|download)\b",
+    re.IGNORECASE,
+)
+_SIMPLE_QA_RE = re.compile(
+    r"^\s*(?:what|who|when|where|why|how|is|are|does|do|can|could|should|explain|define|tell me)\b",
+    re.IGNORECASE,
+)
+
 CONTRACT_REGISTER_NUDGE = (
     "Before finishing this broad hunt, keep a concise working register of the "
     "strongest expected-versus-observed candidates. For each, record the expected "
@@ -149,10 +233,9 @@ EDIT_BEFORE_REGISTER_NUDGE = (
     "mismatch and its evidence. Rank expected-behavior sources: public docs and "
     "public docstrings/types are strong; nearby comments are medium; names and "
     "signatures are weak; caller assumptions are inferred and uncertain, so probe "
-    "them before treating them as a bug. Use repo_bug_map when useful as a bounded, "
-    "static navigation aid: inspect source evidence and contracts yourself, then "
-    "validate candidates with evidence fitted to L1/L2/L3. Keyword cues are not "
-    "findings or proof of completeness. For undocumented edges, try systematic "
+    "them before treating them as a bug. Inspect source evidence and contracts "
+    "yourself, then validate candidates with evidence fitted to L1/L2/L3. Keyword "
+    "cues are not findings or proof of completeness. For undocumented edges, try systematic "
     "input/environment variations (empty, None, repeated use, paths, streams, "
     "platforms). A graph is optional; this is not a requirement to register every "
     "claim before making a supported fix."
@@ -274,7 +357,7 @@ def production_paths_touched(tool_call_history: list | None) -> set[str]:
     return paths
 
 
-def contract_context_ready(messages: list[dict] | None, *, task: str = "", repo_root: str | None = None) -> bool:
+def contract_context_ready(messages: list[dict] | None, *, task: str = "") -> bool:
     """True when a useful, evidence-linked working register has been published."""
     return contract_register_present(messages, task=task)
 
@@ -292,7 +375,6 @@ def code_edit_before_register_reason(
     tool_calls: list[dict],
     messages: list[dict] | None,
     *,
-    repo_root: str | None = None,
     tool_call_history: list | None = None,
     nudge_count: int,
     max_nudges: int,
@@ -304,9 +386,69 @@ def code_edit_before_register_reason(
         return None
     if not production_paths_touched(tool_calls):
         return None
-    if not contract_context_ready(messages, task=task, repo_root=repo_root):
+    if not contract_context_ready(messages, task=task):
         return "edit_before_register"
     return None
+
+
+def looks_like_capability_denial(text: str) -> bool:
+    lower = (text or "").lower()
+    return any(re.search(pattern, lower) for pattern in _CAPABILITY_DENIAL_PATTERNS)
+
+
+def looks_like_give_up(text: str) -> bool:
+    """True when the reply refuses or defers work without evidence of trying."""
+    lower = (text or "").lower()
+    if any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS):
+        return False
+    return any(re.search(pattern, lower) for pattern in _GIVE_UP_PATTERNS)
+
+
+def looks_like_action_request(task: str) -> bool:
+    """True for imperative local-action asks that should try tools before finishing."""
+    text = (task or "").strip()
+    if not text or not _ACTION_REQUEST_RE.search(text):
+        return False
+    # Pure questions can mention "use" without needing a tool call.
+    if _SIMPLE_QA_RE.match(text) and len(text) < 120:
+        return False
+    return True
+
+
+def looks_like_verified_completion(text: str) -> bool:
+    lower = (text or "").lower()
+    return any(re.search(pattern, lower) for pattern in _VERIFIED_COMPLETION_PATTERNS)
+
+
+def is_respectable_finish(
+    task: str,
+    message: dict,
+    tool_call_history: list | None,
+    *,
+    min_tool_calls: int = 1,
+) -> bool:
+    """True when a voluntary finish should be accepted even if budget remains.
+
+    Spend-budget mode should keep pushing shallow/give-up answers, but must
+    still honor hard-earned completions and honest limitation reports.
+    """
+    text = _message_text(message)
+    lower = text.lower()
+    if looks_like_capability_denial(lower) or looks_like_give_up(lower):
+        return False
+    tools_used = len(tool_call_history or [])
+    if tools_used < min_tool_calls:
+        return False
+    if any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS):
+        return True
+    if looks_like_verified_completion(text):
+        return True
+    return False
+
+
+def _tool_inventory_suffix(available_tools: list[str] | None) -> str:
+    names = ", ".join(f"`{name}`" for name in (available_tools or [])[:12])
+    return f" Available now: {names}." if names else ""
 
 
 def premature_finish_reason(
@@ -315,27 +457,39 @@ def premature_finish_reason(
     tool_call_history: list,
     *,
     messages: list[dict] | None = None,
-    repo_root: str | None = None,
+    available_tools: list[str] | None = None,
     nudge_count: int,
     max_nudges: int,
 ) -> str | None:
     """Return a reason code if a no-tool finish should be rejected, else None."""
     if nudge_count >= max_nudges:
         return None
+
+    tools_used = len(tool_call_history or [])
+    text = _message_text(message)
+    lower = text.lower()
+    has_tools = bool(available_tools)
+
+    # Task-shape-independent persistence: when tools exist, reject finishes that
+    # never tried them and instead deny capability, defer to the user, or skip
+    # an action request. This is harness policy—not higher model effort.
+    if has_tools and tools_used == 0 and looks_like_capability_denial(text):
+        return "capability_denial"
+    if has_tools and tools_used == 0 and looks_like_give_up(text):
+        return "gave_up_without_tools"
+    if has_tools and tools_used == 0 and looks_like_action_request(task):
+        return "action_without_tools"
+
     open_ended = is_open_ended_task(task)
     research = needs_in_repo_research(task)
     contract_hunt = requires_contract_register(task)
     if not open_ended and not research and not contract_hunt:
         return None
 
-    tools_used = len(tool_call_history or [])
-    text = _message_text(message)
-    lower = text.lower()
-
     if tools_used == 0 and research:
         return "no_research"
 
-    if contract_hunt and not contract_context_ready(messages, task=task, repo_root=repo_root):
+    if contract_hunt and not contract_context_ready(messages, task=task):
         return "no_contract_register"
 
     if contract_hunt and tests_only_completion_claim(text):
@@ -362,7 +516,65 @@ def premature_finish_reason(
     return None
 
 
-def nudge_for_reason(reason: str) -> str:
+def pair_started_in_history(tool_call_history: list | None) -> bool:
+    """True when the parent launched an adversarial pair this run."""
+    for entry in tool_call_history or []:
+        name = entry.get("name") or entry.get("tool")
+        if name != "subagent":
+            continue
+        args = entry.get("args") or entry.get("arguments") or {}
+        if isinstance(args, dict) and args.get("action") == "start_pair":
+            return True
+        result = entry.get("content") or entry.get("result") or entry.get("output") or {}
+        if isinstance(result, dict) and result.get("status") == "pair_started":
+            return True
+        if isinstance(result, str) and "pair_started" in result:
+            return True
+    return False
+
+
+def pair_outcome_present(messages: list[dict] | None, message: dict | None = None) -> bool:
+    """True when CONSENSUS:/UNRESOLVED: appears in recent context or the finish text."""
+    chunks: list[str] = []
+    if message:
+        chunks.append(_message_text(message))
+    for item in messages or []:
+        content = item.get("content")
+        if isinstance(content, str):
+            chunks.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+                elif isinstance(part, str):
+                    chunks.append(part)
+    blob = "\n".join(chunks)
+    return "CONSENSUS:" in blob or "UNRESOLVED:" in blob
+
+
+def missing_pair_consensus_reason(
+    *,
+    adversarial_pairs: bool,
+    tool_call_history: list | None,
+    messages: list[dict] | None,
+    message: dict,
+    nudge_count: int,
+    max_nudges: int,
+    require_consensus: bool = True,
+) -> str | None:
+    """Light gate: after a pair starts, optionally require CONSENSUS:/UNRESOLVED:."""
+    if not adversarial_pairs or not require_consensus:
+        return None
+    if nudge_count >= max_nudges:
+        return None
+    if not pair_started_in_history(tool_call_history):
+        return None
+    if pair_outcome_present(messages, message):
+        return None
+    return "no_pair_consensus"
+
+
+def nudge_for_reason(reason: str, *, available_tools: list[str] | None = None) -> str:
     if reason == "no_progress_report":
         return NO_PROGRESS_NUDGE
     if reason == "no_research":
@@ -373,4 +585,14 @@ def nudge_for_reason(reason: str) -> str:
         return EDIT_BEFORE_REGISTER_NUDGE
     if reason == "tests_only_exit":
         return TESTS_ONLY_EXIT_NUDGE
+    if reason == "capability_denial":
+        return CAPABILITY_DENIAL_NUDGE + _tool_inventory_suffix(available_tools)
+    if reason == "gave_up_without_tools":
+        return GAVE_UP_NUDGE + _tool_inventory_suffix(available_tools)
+    if reason == "action_without_tools":
+        return ACTION_WITHOUT_TOOLS_NUDGE + _tool_inventory_suffix(available_tools)
+    if reason == "no_pair_consensus":
+        return NO_PAIR_CONSENSUS_NUDGE
+    if reason == "keep_going":
+        return KEEP_GOING_NUDGE + _tool_inventory_suffix(available_tools)
     return EARLY_EXIT_NUDGE

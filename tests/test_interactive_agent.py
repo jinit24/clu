@@ -44,7 +44,7 @@ class InteractiveAgentTest(unittest.TestCase):
                 {"role": "assistant", "content": "second"},
             ]
         )
-        agent = InteractiveAgent(model=model, tools=[])
+        agent = InteractiveAgent(model=model, tools=[], max_keep_going_nudges=0)
         agent.max_loop_count = 4
 
         result = agent.run("start", source=ScriptedSteer(["now do the next part", "/exit"]))
@@ -77,7 +77,7 @@ class InteractiveAgentTest(unittest.TestCase):
                 {"role": "assistant", "content": "done"},
             ]
         )
-        agent = InteractiveAgent(model=model, tools=[Tool()])
+        agent = InteractiveAgent(model=model, tools=[Tool()], max_keep_going_nudges=0)
         agent.max_loop_count = 4
 
         result = agent.run("start", source=source)
@@ -104,7 +104,7 @@ class InteractiveAgentTest(unittest.TestCase):
                 return {"role": "assistant", "content": f"answer {len(self.seen_messages)}"}
 
         model = Model()
-        agent = InteractiveAgent(model=model, tools=[])
+        agent = InteractiveAgent(model=model, tools=[], max_keep_going_nudges=0)
         result = agent.run("start", source=source)
 
         self.assertEqual(result["content"], "answer 2")
@@ -124,7 +124,7 @@ class InteractiveAgentTest(unittest.TestCase):
                 {"role": "assistant", "content": "three"},
             ]
         )
-        agent = InteractiveAgent(model=model, tools=[])
+        agent = InteractiveAgent(model=model, tools=[], max_keep_going_nudges=0)
         agent.max_loop_count = 1
 
         result = agent.run("start", source=ScriptedSteer(["next", "again", "/exit"]))
@@ -143,7 +143,7 @@ class InteractiveAgentTest(unittest.TestCase):
                     "extra": {"cost_usd": 1.0053},
                 }
 
-        agent = InteractiveAgent(model=CostedModel(), tools=[], max_cost=1.0)
+        agent = InteractiveAgent(model=CostedModel(), tools=[], max_cost=1.0, max_keep_going_nudges=0)
         shown = []
         result = agent.run("start", source=ScriptedSteer(["continue"]), on_result=shown.append)
 
@@ -160,7 +160,7 @@ class InteractiveAgentTest(unittest.TestCase):
                 {"role": "assistant", "content": "should not run"},
             ]
         )
-        agent = BaseAgent(model=model, tools=[])
+        agent = BaseAgent(model=model, tools=[], max_keep_going_nudges=0)
         agent.max_loop_count = 4
 
         result = agent.run("start")
@@ -185,10 +185,78 @@ class InteractiveAgentTest(unittest.TestCase):
                 enable_subagents=False,
                 enable_web=False,
             )
+            agent.max_keep_going_nudges = 0
             result = agent.run("hi", source=ScriptedSteer([]), on_result=lambda _result: None)
 
         self.assertEqual(result["role"], "assistant")
         self.assertIn("Demo response", result["content"])
+
+    def test_skips_empty_startup_checkpoint_and_shows_answer_first(self):
+        from clu.agents.interactive import InteractiveAgent
+
+        events = []
+
+        class TrackingModel:
+            def call(self, messages, **kwargs):
+                events.append("model")
+                return {"role": "assistant", "content": "done", "extra": {"cost_usd": 0}}
+
+        class TrackingCheckpoint:
+            def load(self):
+                return None
+
+            def update(self, model, messages, previous):
+                events.append("checkpoint")
+                return {}, 0
+
+        agent = InteractiveAgent(model=TrackingModel(), tools=[], max_keep_going_nudges=0)
+        agent.checkpoint_store = TrackingCheckpoint()
+        shown = []
+
+        def on_result(turn):
+            events.append("shown")
+            shown.append(turn)
+
+        result = agent.run("start", source=ScriptedSteer(["/exit"]), on_result=on_result)
+
+        self.assertEqual(shown[0]["content"], "done")
+        self.assertEqual(result["content"], "done")
+        # One model call for the turn, then show, then checkpoint — never a
+        # checkpoint before the first answer.
+        self.assertEqual(events, ["model", "shown", "checkpoint", "checkpoint"])
+
+    def test_shows_busy_steer_prompt_before_model_work(self):
+        import io
+
+        from clu.agents.interactive import InteractiveAgent
+        from clu.run.display import TerminalDisplay, attach_display
+
+        stream = io.StringIO()
+        display = TerminalDisplay(stream, color=False)
+        seen = {"before_model": ""}
+
+        class Model:
+            def call(self, messages, **kwargs):
+                seen["before_model"] = stream.getvalue()
+                return {"role": "assistant", "content": "done", "extra": {"cost_usd": 0.01}}
+
+        class Steer(ScriptedSteer):
+            def __init__(self):
+                super().__init__(["/exit"])
+                self.states = []
+
+            def set_waiting(self, waiting):
+                self.states.append(waiting)
+
+        agent = InteractiveAgent(model=Model(), tools=[], max_keep_going_nudges=0)
+        attach_display(agent, display)
+        source = Steer()
+        result = agent.run("start", source=source, on_result=lambda _r: None)
+
+        self.assertEqual(result["content"], "done")
+        self.assertIn(False, source.states)
+        self.assertIn("applies after this step", seen["before_model"])
+        self.assertIn("steer ›", seen["before_model"])
 
 
 def _user_text(messages):

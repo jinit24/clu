@@ -195,6 +195,161 @@ class DirectorPromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             director = build_agent("demo", "test", str(Path(directory)), 1.0, 2, schedule_root=None)
             child = director.tools["subagent"].agent_factory()
-            self.assertEqual(director.system_prompt, BASE_AGENT_SYSTEM_PROMPT)
+            self.assertIn(BASE_AGENT_SYSTEM_PROMPT, director.system_prompt)
+            self.assertIn("share a durable mailbox", director.system_prompt)
+            self.assertIn("shared mailbox", director.tools["mailbox"].schema["description"])
             self.assertIn("bounded Clu worker", child.system_prompt)
             self.assertIn("Treat worker reports as leads", director.system_prompt)
+
+class MailboxTests(unittest.TestCase):
+    def test_agents_discover_message_and_persist_across_backend_restart(self):
+        import tempfile
+        from pathlib import Path
+        from clu.agents.mailbox import FileMailbox
+        from clu.tools import MailboxTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mailboxes"
+            backend = FileMailbox(path)
+            parent = MailboxTool(backend, "pair-1", "main", "orchestrator")
+            worker = MailboxTool(backend, "pair-1", "worker-1", "research")
+            self.assertEqual({p["agent_id"] for p in worker.call({"action": "participants"})["participants"]}, {"main", "worker-1"})
+            sent = parent.call({"action": "send", "recipient": "worker-1", "content": "Check the contract source."})
+            self.assertEqual(sent["status"], "sent")
+            # Re-open from disk to verify this is not merely in-process state.
+            worker_after_restart = MailboxTool(FileMailbox(path), "pair-1", "worker-1", "research")
+            received = worker_after_restart.call({"action": "receive"})
+            self.assertEqual(received["messages"][0]["content"], "Check the contract source.")
+            self.assertEqual(received["messages"][0]["id"], sent["message"]["id"])
+            worker_after_restart.call({"action": "send", "recipient": "main", "content": "Verified."})
+            self.assertEqual(parent.call({"action": "receive"})["messages"][0]["content"], "Verified.")
+
+    def test_mailbox_isolates_pairs_rejects_unknown_peers_and_validates_arguments(self):
+        import tempfile
+        from pathlib import Path
+        from clu.agents.mailbox import FileMailbox
+        from clu.tools import MailboxTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FileMailbox(Path(directory) / "mailboxes")
+            sender = MailboxTool(backend, "pair-a", "a", "main")
+            MailboxTool(backend, "pair-b", "b", "worker")
+            self.assertEqual(sender.call({"action": "send", "recipient": "b", "content": "no"})["status"], "error")
+            self.assertEqual(sender.call({"action": "send", "recipient": "missing", "content": "no"})["status"], "error")
+            self.assertEqual(sender.call({"action": "receive", "after_id": True})["status"], "error")
+            self.assertEqual(sender.call({"action": "receive", "limit": 101})["status"], "error")
+            self.assertEqual(sender.call({"action": "unknown"})["status"], "error")
+
+    def test_factory_gives_parent_and_child_same_mailbox(self):
+        import tempfile
+        from clu.agents.mailbox import FileMailbox
+        from pathlib import Path
+        from clu.run.factory import build_agent
+
+        with tempfile.TemporaryDirectory() as directory:
+            agent = build_agent("demo", "test", directory, 1.0, 2, schedule_root=None, mailbox_backend=FileMailbox(Path(directory) / "factory-mailboxes"))
+            mailbox_tool = agent.tools["mailbox"]
+            self.assertEqual(mailbox_tool.call({"action": "participants"})["participants"][0]["role"], "orchestrator")
+            subagent = agent.tools["subagent"]
+            # The child mailbox tool is attached at invocation time after a unique session ID is assigned.
+            result = subagent.call({"task": "inspect"})
+            child = subagent._sessions[result["session_id"]]["agent"]
+            child_mailbox = child.tools["mailbox"]
+            self.assertEqual(child_mailbox.mailbox_id, mailbox_tool.mailbox_id)
+            self.assertEqual(child_mailbox.agent_id, result["session_id"])
+            child_mailbox.call({"action": "send", "recipient": mailbox_tool.agent_id, "content": "child to parent"})
+            self.assertEqual(mailbox_tool.call({"action": "receive"})["messages"][0]["content"], "child to parent")
+            mailbox_tool.call({"action": "send", "recipient": result["session_id"], "content": "parent to child"})
+            self.assertEqual(child_mailbox.call({"action": "receive"})["messages"][0]["content"], "parent to child")
+
+    def test_concurrent_sends_have_unique_ordered_ids_and_private_inboxes(self):
+        import tempfile
+        import threading
+        from pathlib import Path
+        from clu.agents.mailbox import FileMailbox
+        from clu.tools import MailboxTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FileMailbox(Path(directory) / "mailboxes")
+            main = MailboxTool(backend, "pair", "main", "orchestrator")
+            left = MailboxTool(backend, "pair", "left", "research")
+            right = MailboxTool(backend, "pair", "right", "test")
+            errors = []
+            def send_many(tool, peer):
+                try:
+                    for n in range(20):
+                        tool.call({"action": "send", "recipient": peer, "content": f"{tool.agent_id}-{n}"})
+                except Exception as error:
+                    errors.append(error)
+            threads = [threading.Thread(target=send_many, args=(left, "main")),
+                       threading.Thread(target=send_many, args=(right, "main")),
+                       threading.Thread(target=send_many, args=(main, "left"))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+            self.assertFalse(errors)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            inbox = main.call({"action": "receive", "limit": 100})["messages"]
+            ids = [message["id"] for message in inbox]
+            self.assertEqual(len(ids), 40)
+            self.assertEqual(ids, sorted(set(ids)))
+            self.assertEqual({message["sender"] for message in inbox}, {"left", "right"})
+            self.assertEqual(len(left.call({"action": "receive"})["messages"]), 20)
+            self.assertEqual(right.call({"action": "receive"})["messages"], [])
+
+    def test_broadcast_and_cursor_pagination(self):
+        import tempfile
+        from pathlib import Path
+        from clu.agents.mailbox import FileMailbox
+        from clu.tools import MailboxTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FileMailbox(Path(directory) / "mailboxes")
+            main = MailboxTool(backend, "pair", "main", "orchestrator")
+            worker = MailboxTool(backend, "pair", "worker", "worker")
+            other = MailboxTool(backend, "pair", "other", "worker")
+            sent = main.call({"action": "send", "recipient": "*", "content": "status?"})
+            first = worker.call({"action": "receive", "limit": 1})["messages"]
+            second = other.call({"action": "receive"})["messages"]
+            self.assertEqual(first[0]["id"], sent["message"]["id"])
+            self.assertEqual(second[0]["content"], "status?")
+            self.assertEqual(worker.call({"action": "receive", "after_id": first[0]["id"]})["messages"], [])
+
+    def test_file_logs_are_readable_and_corrupt_or_pending_files_are_ignored(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from clu.agents.mailbox import FileMailbox
+        from clu.tools import MailboxTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "mailboxes"
+            backend = FileMailbox(root)
+            sender = MailboxTool(backend, "pair", "main", "orchestrator")
+            receiver = MailboxTool(backend, "pair", "worker", "worker")
+            sent = sender.call({"action": "send", "recipient": "worker", "content": "visible log ✓"})
+            message_dir = next(root.glob("*/messages"))
+            log_path = next(message_dir.glob("*.json"))
+            on_disk = json.loads(log_path.read_text(encoding="utf-8"))
+            self.assertEqual(on_disk["content"], "visible log ✓")
+            self.assertEqual(on_disk["id"], sent["message"]["id"])
+            (message_dir / "99999999999999999999.json").write_text("{unfinished", encoding="utf-8")
+            (message_dir / ".pending-crash").write_text("{unfinished", encoding="utf-8")
+            received = receiver.call({"action": "receive"})["messages"]
+            self.assertEqual([message["content"] for message in received], ["visible log ✓"])
+
+    def test_parent_can_write_before_worker_exists_and_child_receives_queued_message(self):
+        import tempfile
+        from pathlib import Path
+        from clu.agents.mailbox import FileMailbox
+        from clu.tools import MailboxTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FileMailbox(Path(directory) / "mailboxes")
+            parent = MailboxTool(backend, "pair", "main", "orchestrator")
+            queued = parent.call({"action": "send", "recipient": "*", "content": "Initial shared task context"})
+            worker = MailboxTool(backend, "pair", "worker", "test")
+            messages = worker.call({"action": "receive"})["messages"]
+            self.assertEqual(messages[0]["content"], "Initial shared task context")
+            self.assertEqual(messages[0]["id"], queued["message"]["id"])

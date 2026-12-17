@@ -72,6 +72,7 @@ print(json.dumps(payload))
             env = os.environ.copy()
             env.pop("CLU_ROOT", None)
             env["PYTHONPATH"] = str(repo / "src")
+            env["CLU_HOME"] = str(Path(cwd) / ".clu-home")
             completed = subprocess.run(
                 [sys.executable, "-c", script], cwd=cwd, env=env,
                 text=True, capture_output=True, timeout=10,

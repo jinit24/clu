@@ -11,7 +11,8 @@ class TerminalBenchPromptTest(unittest.TestCase):
         prompt = TERMINAL_BENCH_SYSTEM_PROMPT.lower()
         self.assertIn("using the available shell tool", prompt)
         self.assertIn("not respond with a tutorial", prompt)
-        self.assertIn("verify the requested end state", prompt)
+        self.assertIn("official checks", prompt)
+        self.assertIn("/tests/", prompt)
         self.assertIn("same external interface", prompt)
         self.assertIn("do not guess a numeric result", prompt)
         self.assertIn("subagent tool", prompt)
@@ -19,6 +20,9 @@ class TerminalBenchPromptTest(unittest.TestCase):
         self.assertIn("ground material factual status claims in observed", prompt)
         self.assertIn("distinguish inference from verified state", prompt)
         self.assertIn("never invent test results", prompt)
+        self.assertIn("authorized terminal-bench", prompt)
+        self.assertIn("conserve disk", prompt)
+        self.assertIn("do not assume a fixed path", prompt)
 
     def test_prompt_contains_no_task_specific_solution_or_answer(self):
         prompt = TERMINAL_BENCH_SYSTEM_PROMPT.lower()
