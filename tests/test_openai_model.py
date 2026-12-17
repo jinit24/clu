@@ -51,7 +51,7 @@ class OpenAIModelTest(unittest.TestCase):
                 {
                     "model": "test-model",
                     "input": [{"role": "user", "content": "hi"}],
-                    "reasoning": {"effort": "medium"},
+                    "reasoning": {"effort": "high"},
                 }
             ],
         )
@@ -60,13 +60,13 @@ class OpenAIModelTest(unittest.TestCase):
         self.assertIn("cost_usd", result["extra"])
         self.assertNotIn("cost", result["extra"])
 
-    def test_call_requests_medium_reasoning_effort_by_default(self):
+    def test_call_requests_high_reasoning_effort_by_default(self):
         client = FakeClient({"output_text": "hello"})
         model = OpenAIModel(model="test-model", client=client)
 
         model.call([{"role": "user", "content": "hi"}])
 
-        self.assertEqual(client.responses.calls[0]["reasoning"], {"effort": "medium"})
+        self.assertEqual(client.responses.calls[0]["reasoning"], {"effort": "high"})
 
     def test_call_preserves_explicit_reasoning_argument(self):
         client = FakeClient({"output_text": "hello"})

@@ -37,7 +37,7 @@ class TerminalDisplayTest(unittest.TestCase):
     def _run(self, *, expand: bool, color: bool = False) -> str:
         stream = io.StringIO()
         display = TerminalDisplay(stream, expand=expand, color=color)
-        agent = BaseAgent(model=ScriptedModel(), tools=[ScriptedTool()], max_cost=1)
+        agent = BaseAgent(model=ScriptedModel(), tools=[ScriptedTool()], max_cost=1, max_keep_going_nudges=0)
         agent.max_loop_count = 3
         attach_display(agent, display)
         result = agent.run("list files")
@@ -161,7 +161,7 @@ class TerminalDisplayTest(unittest.TestCase):
                 return {"role": "assistant", "content": "done"}
 
         model = DoneModel()
-        agent = BaseAgent(model=model, tools=[], max_cost=1)
+        agent = BaseAgent(model=model, tools=[], max_cost=1, max_keep_going_nudges=0)
         agent.max_loop_count = 1
         attach_display(agent, display)
         result = agent.run("hi")
@@ -423,8 +423,8 @@ class TerminalDisplayTest(unittest.TestCase):
                     }
                 return {"role": "assistant", "content": "found it"}
 
-        def factory():
-            child = BaseAgent(model=ChildModel(), tools=[BashTool()], max_cost=1)
+        def factory(*_args, **_kwargs):
+            child = BaseAgent(model=ChildModel(), tools=[BashTool()], max_cost=1, max_keep_going_nudges=0)
             child.max_loop_count = 3
             return child
 
@@ -444,7 +444,12 @@ class TerminalDisplayTest(unittest.TestCase):
                     }
                 return {"role": "assistant", "content": "ok"}
 
-        parent = BaseAgent(model=ParentModel(), tools=[SubagentTool(factory)], max_cost=1)
+        parent = BaseAgent(
+            model=ParentModel(),
+            tools=[SubagentTool(factory)],
+            max_cost=1,
+            max_keep_going_nudges=0,
+        )
         parent.max_loop_count = 3
         attach_display(parent, display)
         parent.run("go")

@@ -1,6 +1,11 @@
 import unittest
 
+from clu.prompts.adversarial_pair import (
+    ADVERSARIAL_COMMUNICATION_PROTOCOL,
+    ADVERSARIAL_VERIFIER_ADDENDUM,
+)
 from clu.prompts.base_agent import BASE_AGENT_SYSTEM_PROMPT
+from clu.prompts.subagent import SUBAGENT_SYSTEM_PROMPT
 
 
 class CodebaseWorkflowPromptTests(unittest.TestCase):
@@ -56,20 +61,26 @@ class CodebaseWorkflowPromptTests(unittest.TestCase):
                 self.assertIn(phrase, prompt)
 
     def test_substantive_research_uses_a_communicating_skeptical_pair(self):
+        # Researcher/tester pair guidance lives on the worker prompt; hostile
+        # pair orchestration is opt-in via adversarial prompts.
         for phrase in (
-            "use exactly two delegated agents as a pair",
-            "one **researcher**",
-            "one **tester**",
-            "communicate directly through the shared mailbox",
-            "evidence-based consensus",
-            "Consensus must not be manufactured",
-            "parallel, disconnected reports",
-            "Be persistent and finish the user's task",
-            "try a meaningfully different supported route",
-            "persistence means making progress, not looping",
+            "researcher/tester pair",
+            "evidence-backed draft",
+            "invite falsification",
+            "mailbox",
+            "Do not claim consensus",
         ):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, BASE_AGENT_SYSTEM_PROMPT)
+            with self.subTest(prompt="subagent", phrase=phrase):
+                self.assertIn(phrase, SUBAGENT_SYSTEM_PROMPT)
+        for phrase in (
+            "**exactly one** adversarial pair",
+            "start_pair",
+            "CONSENSUS:",
+            "UNRESOLVED:",
+        ):
+            with self.subTest(prompt="adversarial", phrase=phrase):
+                self.assertIn(phrase, ADVERSARIAL_VERIFIER_ADDENDUM)
+        self.assertIn("Do not manufacture consensus", ADVERSARIAL_COMMUNICATION_PROTOCOL)
 
 
     def test_sweep_guidance_preserves_user_work_and_requires_bounded_search(self):

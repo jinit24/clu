@@ -90,7 +90,7 @@ def run_task_command(args, display) -> dict:
         for name, summary in sessions:
             print(f"{name}\t{summary}")
         return {"result": {"role": "exit", "content": "SessionList"}, "cost_usd": 0, "loops": 0, "tool_calls": [], "turns_shown": True}
-    if args.resume_session is not None and not args.interactive:
+    if args.resume_session is not None and not args.session:
         matches = SessionStore().list()
         query = args.resume_session.strip().lower()
         if query:
@@ -113,7 +113,7 @@ def run_task_command(args, display) -> dict:
                     break
         args.interactive = True
         args.task = ""
-    if args.resume_latest and not args.interactive:
+    if args.resume_latest:
         sessions = SessionStore().list()
         if not sessions:
             raise ValueError("No saved Clu sessions found in this directory")

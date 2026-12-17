@@ -95,7 +95,7 @@ class SessionRecoveryTest(unittest.TestCase):
             {"role": "assistant", "content": "earlier answer"},
         )
         model = FakeModel()
-        agent = InteractiveAgent(model=model, tools=[], context=context)
+        agent = InteractiveAgent(model=model, tools=[], context=context, max_keep_going_nudges=0)
         result = agent.run("follow-up", source=EndImmediately())
         self.assertEqual(result["role"], "assistant")
         self.assertEqual(result["content"], "continued")

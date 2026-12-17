@@ -53,7 +53,7 @@ class CliTest(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             session = Path(directory) / "session.jsonl"
-            for extra in ([], ["--resume"]):
+            for extra in ([], ["--resume-file"]):
                 result = subprocess.run(
                     [
                         sys.executable, "-m", "clu.run", "say hi",
@@ -102,6 +102,54 @@ class CliTest(unittest.TestCase):
             messages = [json.loads(line) for line in stored.read_text().splitlines()]
             self.assertTrue(any(m.get("content") == "follow up" for m in messages))
 
+    def test_resume_session_query_uses_existing_session_with_default_interactive(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            env = self._env(PYTHONPATH=str(Path.cwd() / "src"))
+            first = subprocess.run(
+                [sys.executable, "-m", "clu.run", "resume needle", "--model-provider", "demo", "--interactive"],
+                input="", env=env, text=True, capture_output=True, timeout=5, cwd=directory,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            name = next(line.split(": ", 1)[1].split(" ", 1)[0] for line in first.stderr.splitlines() if line.startswith("Session:"))
+            session_file = Path(directory) / ".clu" / "sessions" / f"{name}.jsonl"
+            before = session_file.read_text()
+
+            resumed = subprocess.run(
+                [sys.executable, "-m", "clu.run", "--resume-session", "resume needle", "--model-provider", "demo"],
+                input="", env=env, text=True, capture_output=True, timeout=5, cwd=directory,
+            )
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertNotIn("Session: resume-needle-", resumed.stderr)
+            self.assertEqual(len(list((Path(directory) / ".clu" / "sessions").glob("*.jsonl"))), 1)
+            self.assertIn("resume needle", session_file.read_text())
+            self.assertNotEqual(session_file.read_text(), before)
+
+    def test_resume_latest_uses_existing_session_with_default_interactive(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            env = self._env(PYTHONPATH=str(Path.cwd() / "src"))
+            first = subprocess.run(
+                [sys.executable, "-m", "clu.run", "latest needle", "--model-provider", "demo", "--interactive"],
+                input="", env=env, text=True, capture_output=True, timeout=5, cwd=directory,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            name = next(line.split(": ", 1)[1].split(" ", 1)[0] for line in first.stderr.splitlines() if line.startswith("Session:"))
+            session_file = Path(directory) / ".clu" / "sessions" / f"{name}.jsonl"
+            before = session_file.read_text()
+
+            resumed = subprocess.run(
+                [sys.executable, "-m", "clu.run", "--resume-latest", "--model-provider", "demo"],
+                input="", env=env, text=True, capture_output=True, timeout=5, cwd=directory,
+            )
+            self.assertEqual(resumed.returncode, 0, resumed.stderr)
+            self.assertEqual(len(list((Path(directory) / ".clu" / "sessions").glob("*.jsonl"))), 1)
+            self.assertNotEqual(session_file.read_text(), before)
+
     def test_interactive_demo_answers_then_stops_on_eof(self):
         result = subprocess.run(
             [
@@ -127,7 +175,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertIn("Demo response", payload["result"]["content"])
-        self.assertEqual(payload["loops"], 1)
+        # Default keep-going nudges once after a tool-free demo answer.
+        self.assertEqual(payload["loops"], 2)
 
 
 if __name__ == "__main__":

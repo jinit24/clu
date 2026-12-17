@@ -18,7 +18,8 @@ class SubagentToolTests(unittest.TestCase):
 
         result = tool.call({"task": "find the parser"})
 
-        factory.assert_called_once_with()
+        factory.assert_called_once()
+        self.assertEqual(len(factory.call_args.args), 1)
         child.run.assert_called_once_with("find the parser")
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["cost_usd"], 0.02)

@@ -55,7 +55,7 @@ class CrashingTool:
 class BaseAgentTest(unittest.TestCase):
     def test_run_initializes_context_with_task_content(self):
         model = FakeModel([{"role": "assistant", "content": "done"}])
-        agent = BaseAgent(model=model, tools=[])
+        agent = BaseAgent(model=model, tools=[], max_keep_going_nudges=0)
         agent.max_loop_count = 1
 
         result = agent.run("hello")
@@ -98,7 +98,7 @@ class BaseAgentTest(unittest.TestCase):
                 return {"role": "assistant", "content": "rephrased and done"}
 
         model = CyberThenOk()
-        agent = BaseAgent(model=model, tools=[], max_model_error_nudges=3)
+        agent = BaseAgent(model=model, tools=[], max_model_error_nudges=3, max_keep_going_nudges=0)
         agent.max_loop_count = 3
 
         result = agent.run("break the filter carefully")
@@ -176,6 +176,7 @@ class BaseAgentTest(unittest.TestCase):
             model_max_retries=5,
             model_retry_base_delay_sec=0.01,
             model_retry_max_delay_sec=0.02,
+            max_keep_going_nudges=0,
         )
         agent.max_loop_count = 1
 
@@ -287,7 +288,7 @@ class BaseAgentTest(unittest.TestCase):
         inner = FakeModel([{"role": "assistant", "content": "done"}])
         inner.context_window_tokens = 1000
         inner.max_input_tokens = 800
-        agent = BaseAgent(model=inner, tools=[], compactor=ContextCompactor(inner))
+        agent = BaseAgent(model=inner, tools=[], compactor=ContextCompactor(inner), max_keep_going_nudges=0)
         agent.max_loop_count = 1
 
         agent.run("hello")
@@ -373,7 +374,7 @@ class BaseAgentTest(unittest.TestCase):
                 {"role": "assistant", "content": "done"},
             ]
         )
-        agent = BaseAgent(model=model, tools=[], context=context)
+        agent = BaseAgent(model=model, tools=[], context=context, max_keep_going_nudges=0)
         agent.max_loop_count = 1
 
         agent.run("first")
