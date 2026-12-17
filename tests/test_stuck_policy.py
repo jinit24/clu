@@ -5,6 +5,7 @@ from clu.agents.base_agent import BaseAgent
 from clu.agents.stuck_policy import (
     classify_command,
     classify_failure,
+    env_ceiling_exit_reason,
     nudge_for_stuck_reason,
     proposed_action_while_stuck_reason,
     proposed_inventory_while_stuck_reason,
@@ -47,7 +48,29 @@ class StuckPolicyUnitTests(unittest.TestCase):
             ),
             "apt_broken",
         )
+        self.assertEqual(
+            classify_failure(_bash("heavy", stderr="Cannot allocate memory", exit_code=1)),
+            "oom",
+        )
+        self.assertEqual(
+            classify_failure(_bash("write", stderr="Disk quota exceeded", exit_code=1)),
+            "quota",
+        )
         self.assertIsNone(classify_failure(_bash("echo ok", stdout="ok")))
+
+    def test_env_ceiling_exits_on_repeated_disk_or_oom(self):
+        disk = [
+            _bash("apt-get install -y git", stderr="No space left on device"),
+            _bash("apt-get install -y nginx", stderr="No space left on device"),
+            _bash("apt-get install -y curl", stderr="No space left on device"),
+        ]
+        self.assertEqual(env_ceiling_exit_reason(disk), "EnvCeilingExceeded:disk_full")
+        oom = [
+            _bash("compile", stderr="out of memory", exit_code=137),
+            _bash("compile", stderr="Cannot allocate memory", exit_code=1),
+            _bash("compile", stderr="std::bad_alloc", exit_code=1),
+        ]
+        self.assertEqual(env_ceiling_exit_reason(oom), "EnvCeilingExceeded:oom")
 
     def test_classify_general_failure_family(self):
         cases = [
@@ -186,56 +209,29 @@ class StuckPolicyUnitTests(unittest.TestCase):
 
 
 class StuckPolicyAgentTests(unittest.TestCase):
-    def test_agent_nudges_after_repeated_disk_failures(self):
+    def test_agent_nudges_after_repeated_permission_failures(self):
+        # Disk ceilings hard-exit; use permission storms to cover the nudge path.
         model = Mock()
+        fail = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"name": "bash", "args": {"command": "touch /root/x"}}],
+            "extra": {"cost_usd": 0.0},
+        }
         model.call.side_effect = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "name": "bash",
-                        "args": {"command": "apt-get install -y git"},
-                    }
-                ],
-                "extra": {"cost_usd": 0.0},
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "name": "bash",
-                        "args": {"command": "apt-get install -y git"},
-                    }
-                ],
-                "extra": {"cost_usd": 0.0},
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "name": "bash",
-                        "args": {"command": "apt-get install -y git"},
-                    }
-                ],
-                "extra": {"cost_usd": 0.0},
-            },
-            {
-                "role": "assistant",
-                "content": "cleaned and continuing",
-                "extra": {"cost_usd": 0.0},
-            },
+            fail,
+            fail,
+            fail,
+            {"role": "assistant", "content": "changing approach", "extra": {"cost_usd": 0.0}},
         ]
         bash = Mock()
         bash.name = "bash"
         bash.schema = {"type": "function", "name": "bash"}
         bash.call.return_value = {
-            "command": "apt-get install -y git",
-            "exit_code": 100,
+            "command": "touch /root/x",
+            "exit_code": 1,
             "stdout": "",
-            "stderr": "E: You don't have enough free space in /var/cache/apt/archives/.",
+            "stderr": "Permission denied",
         }
         agent = BaseAgent(
             model=model,
@@ -245,9 +241,10 @@ class StuckPolicyAgentTests(unittest.TestCase):
             max_stuck_nudges=3,
         )
         agent.max_loop_count = 10
-        agent.run("install git and serve hello")
+        agent.run("write a marker file")
         nudged = any(
-            "aggressive cleanup" in (msg.get("content") or "").lower()
+            "permission-denied" in (msg.get("content") or "").lower()
+            or "permission denied" in (msg.get("content") or "").lower()
             for call in model.call.call_args_list
             for msg in call.args[0]
             if msg.get("role") == "user"
@@ -320,6 +317,35 @@ class StuckPolicyAgentTests(unittest.TestCase):
             if msg.get("role") == "user"
         )
         self.assertTrue(nudged)
+
+    def test_agent_exits_on_env_ceiling(self):
+        model = Mock()
+        fail = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"name": "bash", "args": {"command": "apt-get install -y git"}}],
+            "extra": {"cost_usd": 0.0},
+        }
+        model.call.side_effect = [fail, fail, fail]
+        bash = Mock()
+        bash.name = "bash"
+        bash.schema = {"type": "function", "name": "bash"}
+        bash.call.return_value = {
+            "exit_code": 100,
+            "stdout": "",
+            "stderr": "No space left on device",
+        }
+        agent = BaseAgent(
+            model=model,
+            tools=[bash],
+            max_early_exit_nudges=0,
+            max_keep_going_nudges=0,
+            max_stuck_nudges=4,
+        )
+        agent.max_loop_count = 10
+        result = agent.run("install git")
+        self.assertEqual(result.get("role"), "exit")
+        self.assertIn("EnvCeilingExceeded", result.get("content", ""))
 
 
 if __name__ == "__main__":

@@ -43,9 +43,28 @@ _DIRTY_MARKERS = (
     "conflict (",
     "fix the conflicts",
 )
+_PROCESS_DIRTY_MARKERS = (
+    "address already in use",
+    "bind: address already in use",
+    "port is already allocated",
+    "another instance is running",
+    "lock is held",
+    "pid file already",
+    "already running",
+    "server is already running",
+    "failed to bind",
+)
+_HALF_APPLY_MARKERS = (
+    "changes not staged for commit",
+    "changes to be committed",
+    "modified:",
+    "untracked files:",
+    "your branch is ahead",
+)
 _RESOLVE_RE = re.compile(
     r"\b(git\s+(add|commit|merge\s+--abort|rebase\s+--abort|checkout\s+--theirs|"
-    r"checkout\s+--ours|restore\s+--staged))\b",
+    r"checkout\s+--ours|restore\s+--staged)|"
+    r"pkill\b|killall\b|fuser\s+-k|systemctl\s+(stop|restart))\b",
     re.IGNORECASE,
 )
 
@@ -68,9 +87,9 @@ PARALLEL_THRASH_NUDGE = (
 )
 
 DIRTY_WORKSPACE_NUDGE = (
-    "Stop working on a dirty/conflicted tree. Resolve or abort the merge/"
-    "rebase (add+commit, --abort, or intentional checkout), then continue. "
-    "Do not layer more edits on unmerged paths."
+    "Stop working on a dirty workspace. Resolve conflicts or half-applied "
+    "changes (add+commit / --abort), stop leftover processes holding ports/"
+    "locks, then continue from a clean base. Do not layer more edits on chaos."
 )
 
 IRREVERSIBLE_DIG_NUDGE = (
@@ -80,9 +99,9 @@ IRREVERSIBLE_DIG_NUDGE = (
 )
 
 STALE_PLAN_NUDGE = (
-    "Your earlier plan is stale: the same approach keeps failing after "
-    "contradictory evidence. Drop that hypothesis, form a new one from the "
-    "latest tool output, and try a materially different command."
+    "Your earlier plan is stale: the same failure class or hypothesis keeps "
+    "returning after contradictory evidence. Drop that hypothesis, form a new "
+    "one from the latest tool output, and try a materially different approach."
 )
 
 LOW_VALUE_LOOPS_NUDGE = (
@@ -215,6 +234,40 @@ def _dirty_signal(entry: dict) -> bool:
     return any(marker in blob for marker in _DIRTY_MARKERS)
 
 
+def _process_dirty_signal(entry: dict) -> bool:
+    blob = _blob(entry)
+    return any(marker in blob for marker in _PROCESS_DIRTY_MARKERS)
+
+
+def _half_apply_signal(entry: dict) -> bool:
+    blob = _blob(entry)
+    return any(marker in blob for marker in _HALF_APPLY_MARKERS)
+
+
+def _failure_theme(entry: dict) -> str | None:
+    """Coarse hypothesis key: failure class, else distinctive error stem."""
+    class_name = classify_failure(entry)
+    if class_name:
+        return f"class:{class_name}"
+    if _exit_code(entry) in (None, 0) and not classify_failure(entry):
+        return None
+    blob = _blob(entry)
+    if not blob.strip():
+        return None
+    # Keep a short distinctive token (path-ish or error keyword) as the theme.
+    for token in re.findall(r"[a-z0-9._/-]{4,}", blob):
+        if token in {"error", "failed", "failure", "command", "bash", "exit"}:
+            continue
+        if token.startswith("/"):
+            return f"path:{token[:80]}"
+        if "error" in token or "fail" in token:
+            return f"err:{token[:80]}"
+    command = _command(entry).strip().lower()
+    if command:
+        return f"cmd:{_cmd_fingerprint(command)}"
+    return None
+
+
 def progress_pattern_reason(
     tool_call_history: list | None,
     *,
@@ -232,10 +285,18 @@ def progress_pattern_reason(
         return None
     recent = history[-window:]
 
-    # Dirty workspace: conflict signals without resolve.
+    # Dirty workspace: conflicts, leftover processes/ports, half-applied trees.
     dirty_hits = sum(1 for entry in recent if _dirty_signal(entry))
+    process_hits = sum(1 for entry in recent if _process_dirty_signal(entry))
+    half_apply_hits = sum(1 for entry in recent if _half_apply_signal(entry))
     resolve_hits = sum(1 for entry in recent if _is_resolve(entry))
     if dirty_hits >= _DIRTY_HIT_THRESHOLD and resolve_hits == 0:
+        return "dirty_workspace"
+    if process_hits >= _DIRTY_HIT_THRESHOLD and resolve_hits == 0:
+        return "dirty_workspace"
+    if half_apply_hits >= _DIRTY_HIT_THRESHOLD and resolve_hits == 0 and any(
+        _is_mutating(entry) for entry in recent
+    ):
         return "dirty_workspace"
 
     # Irreversible dig: destructive action then explore/destructive thrash.
@@ -286,23 +347,27 @@ def progress_pattern_reason(
         if hits >= _VERIFY_HIT_THRESHOLD and last_mutate_at < len(recent) - hits:
             return "verify_theater"
 
-    # Stale plan: a command failed, then something else worked/explored, then
-    # the same failing command returns — clinging to a dead hypothesis.
-    fail_before: set[str] = set()
+    # Stale plan: same failing command fingerprint OR same failure theme/class
+    # returns after intervening other work — clinging to a dead hypothesis.
+    fail_fps: set[str] = set()
+    fail_themes: set[str] = set()
     saw_other = False
     stale_hits = 0
     for entry in recent:
         command = _command(entry)
-        if not command.strip():
-            continue
-        fp = _cmd_fingerprint(command)
-        failed = classify_failure(entry) is not None or _exit_code(entry) not in (None, 0)
+        theme = _failure_theme(entry)
+        failed = theme is not None
         if failed:
-            if saw_other and fp in fail_before:
+            fp = _cmd_fingerprint(command) if command.strip() else None
+            if saw_other and (
+                (fp and fp in fail_fps) or (theme in fail_themes)
+            ):
                 stale_hits += 1
-            fail_before.add(fp)
+            if fp:
+                fail_fps.add(fp)
+            fail_themes.add(theme)
         elif _is_mutating(entry) or _is_explore(entry):
-            if fail_before:
+            if fail_fps or fail_themes:
                 saw_other = True
     if stale_hits >= 2:
         return "stale_plan"

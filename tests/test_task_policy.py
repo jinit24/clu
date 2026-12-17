@@ -1,7 +1,10 @@
 import unittest
 
 from clu.agents.task_policy import (
+    has_post_mutate_verification,
     is_open_ended_task,
+    is_respectable_finish,
+    needs_e2e_verification,
     needs_in_repo_research,
     nudge_for_reason,
     premature_finish_reason,
@@ -113,6 +116,64 @@ class TaskPolicyTests(unittest.TestCase):
         self.assertIn("Don't ask me", text)
         self.assertIn("Go deeper", text)
         self.assertIn("`bash`", text)
+
+    def test_rejects_finish_without_e2e_proof_after_mutate(self):
+        self.assertTrue(needs_e2e_verification("fix the auth bug in login.py"))
+        history = [
+            {
+                "name": "bash",
+                "args": {"command": "sed -i 's/foo/bar/' login.py"},
+                "content": {"exit_code": 0, "stdout": "", "stderr": ""},
+            }
+        ]
+        reason = premature_finish_reason(
+            "fix the auth bug in login.py",
+            {"role": "assistant", "content": "Fixed. Verified."},
+            history,
+            available_tools=["bash"],
+            nudge_count=0,
+            max_nudges=3,
+        )
+        self.assertEqual(reason, "no_e2e_proof")
+        self.assertFalse(
+            is_respectable_finish(
+                "fix the auth bug in login.py",
+                {"role": "assistant", "content": "Verified. Tests passed."},
+                history,
+            )
+        )
+
+    def test_accepts_finish_with_post_mutate_verification(self):
+        history = [
+            {
+                "name": "bash",
+                "args": {"command": "sed -i 's/foo/bar/' login.py"},
+                "content": {"exit_code": 0, "stdout": "", "stderr": ""},
+            },
+            {
+                "name": "bash",
+                "args": {"command": "pytest -q"},
+                "content": {"exit_code": 0, "stdout": "2 passed", "stderr": ""},
+            },
+        ]
+        self.assertTrue(has_post_mutate_verification(history))
+        self.assertIsNone(
+            premature_finish_reason(
+                "fix the auth bug in login.py",
+                {"role": "assistant", "content": "Fixed and verified."},
+                history,
+                available_tools=["bash"],
+                nudge_count=0,
+                max_nudges=3,
+            )
+        )
+        self.assertTrue(
+            is_respectable_finish(
+                "fix the auth bug in login.py",
+                {"role": "assistant", "content": "Done."},
+                history,
+            )
+        )
 
 
 if __name__ == "__main__":

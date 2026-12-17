@@ -25,6 +25,7 @@ from clu.agents.progress_policy import (
     proposed_action_while_no_progress_reason,
 )
 from clu.agents.stuck_policy import (
+    env_ceiling_exit_reason,
     nudge_for_stuck_reason,
     proposed_action_while_stuck_reason,
     stuck_pattern_reason,
@@ -480,6 +481,10 @@ class BaseAgent:
             ):
                 return self._exit_with_error(NUDGE_FATIGUE_EXIT, RuntimeError(NUDGE_FATIGUE_EXIT))
             results = self.execute_tool_calls(model_call_response)
+            ceiling = env_ceiling_exit_reason(self.tool_call_history)
+            if ceiling:
+                self.logger.error("Environment ceiling reached (%s)", ceiling)
+                return self._exit_with_error(ceiling, RuntimeError(ceiling))
             stuck = stuck_pattern_reason(
                 self.tool_call_history,
                 nudge_count=self._stuck_nudges,

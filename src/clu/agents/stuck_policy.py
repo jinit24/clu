@@ -14,6 +14,12 @@ from collections import Counter
 
 # --- failure markers (checked in order; first match wins) ---
 
+# Failure classes that are environmental ceilings: nudge once, then hard-stop.
+_ENV_CEILING_CLASSES = frozenset({"disk_full", "oom", "quota"})
+# Match the default stuck hit threshold so the first clear storm hard-stops
+# instead of burning more loops on an unfixable environment.
+_ENV_CEILING_HIT_THRESHOLD = 3
+
 _FAILURE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "disk_full",
@@ -25,6 +31,31 @@ _FAILURE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "enough free space in /var/cache/apt",
             "enospc",
             "no space left",
+        ),
+    ),
+    (
+        "oom",
+        (
+            "cannot allocate memory",
+            "out of memory",
+            "enomem",
+            "killed (oom)",
+            "oom-kill",
+            "oom killer",
+            "std::bad_alloc",
+            "java.lang.outofmemoryerror",
+            "memoryerror",
+        ),
+    ),
+    (
+        "quota",
+        (
+            "disk quota exceeded",
+            "edquot",
+            "inode limit",
+            "no space left on device (inode",
+            "quota exceeded",
+            "user quota",
         ),
     ),
     (
@@ -173,6 +204,8 @@ _SEARCH_CMD_RE = re.compile(r"\b(rg\s|grep\s+-r|find\s|git\s+grep|ag\s|ack\s)\b"
 # Map failure class → stuck reason code used in nudges / blocking.
 _CLASS_TO_REASON = {
     "disk_full": "stuck_disk",
+    "oom": "stuck_oom",
+    "quota": "stuck_quota",
     "apt_broken": "stuck_apt",
     "permission": "stuck_permission",
     "network": "stuck_network",
@@ -195,6 +228,17 @@ STUCK_DISK_NUDGE = (
     "once—or switch to a non-apt approach. Do not spend the next turns on "
     "`df`/`du`/`find` surveys. If space cannot be freed, state that blocker "
     "with evidence and continue only work that does not need new packages."
+)
+
+STUCK_OOM_NUDGE = (
+    "The environment is out of memory. Stop launching heavier processes. "
+    "Free RAM (kill leftovers, shrink parallelism), retry once with a smaller "
+    "footprint, or declare an OOM env ceiling with evidence."
+)
+
+STUCK_QUOTA_NUDGE = (
+    "A disk/inode quota ceiling was hit. Stop writing more data. Clean quota-"
+    "scoped files if allowed, or declare the quota blocker with evidence."
 )
 
 STUCK_APT_NUDGE = (
@@ -275,6 +319,8 @@ STUCK_REPEAT_NUDGE = (
 
 _NUDGES = {
     "stuck_disk": STUCK_DISK_NUDGE,
+    "stuck_oom": STUCK_OOM_NUDGE,
+    "stuck_quota": STUCK_QUOTA_NUDGE,
     "stuck_apt": STUCK_APT_NUDGE,
     "stuck_permission": STUCK_PERMISSION_NUDGE,
     "stuck_network": STUCK_NETWORK_NUDGE,
@@ -292,6 +338,8 @@ _NUDGES = {
 # Proposed action kinds that should be blocked while a stuck reason is active.
 _BLOCK_WHILE_STUCK: dict[str, frozenset[str]] = {
     "stuck_disk": frozenset({"inventory", "install"}),
+    "stuck_oom": frozenset({"install", "build", "same_command"}),
+    "stuck_quota": frozenset({"inventory", "install", "same_command"}),
     "stuck_apt": frozenset({"install", "inventory"}),
     "stuck_permission": frozenset({"same_command"}),
     "stuck_network": frozenset({"poll", "same_command"}),
@@ -600,3 +648,27 @@ def proposed_inventory_while_stuck_reason(
 
 def nudge_for_stuck_reason(reason: str) -> str:
     return _NUDGES.get(reason, STUCK_REPEAT_NUDGE)
+
+
+def env_ceiling_exit_reason(
+    tool_call_history: list | None,
+    *,
+    window: int = _DEFAULT_WINDOW,
+    hit_threshold: int = _ENV_CEILING_HIT_THRESHOLD,
+) -> str | None:
+    """Hard-stop when the environment itself is the blocker (disk/OOM/quota).
+
+    Unlike stuck nudges, ceilings are not inventable around: after repeated
+    evidence, exit so the run does not burn the remaining loop budget.
+    """
+    history = list(tool_call_history or [])
+    if not history:
+        return None
+    recent = history[-window:]
+    counts = Counter(
+        classify_failure(entry) for entry in recent if classify_failure(entry) in _ENV_CEILING_CLASSES
+    )
+    for class_name, hits in counts.most_common():
+        if hits >= hit_threshold:
+            return f"EnvCeilingExceeded:{class_name}"
+    return None

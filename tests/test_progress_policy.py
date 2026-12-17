@@ -77,6 +77,27 @@ class ProgressPolicyUnitTests(unittest.TestCase):
             "dirty_workspace",
         )
 
+    def test_dirty_leftover_process_and_half_apply(self):
+        ports = [
+            _bash("python app.py", stderr="Address already in use", exit_code=1),
+            _bash("python app.py", stderr="bind: Address already in use", exit_code=1),
+            _bash("python app.py", stderr="Port is already allocated", exit_code=1),
+        ]
+        self.assertEqual(
+            progress_pattern_reason(ports, nudge_count=0, max_nudges=3),
+            "dirty_workspace",
+        )
+        half = [
+            _bash("sed -i 's/a/b/' app.py"),
+            _bash("git status", stdout="Changes not staged for commit:\n  modified: app.py"),
+            _bash("git status", stdout="Changes to be committed:\n  modified: app.py"),
+            _bash("git status", stdout="Untracked files:\n  tmp.out"),
+        ]
+        self.assertEqual(
+            progress_pattern_reason(half, nudge_count=0, max_nudges=3),
+            "dirty_workspace",
+        )
+
     def test_irreversible_dig(self):
         history = [
             _bash("rm -rf /tmp/work/data"),
@@ -97,6 +118,20 @@ class ProgressPolicyUnitTests(unittest.TestCase):
             _bash("ls"),
             _bash("bad_cmd --run", stderr="failed", exit_code=1),
         ]
+        self.assertEqual(
+            progress_pattern_reason(history, nudge_count=0, max_nudges=3),
+            "stale_plan",
+        )
+
+    def test_stale_plan_same_failure_class_different_commands(self):
+        history = [
+            _bash("curl https://a.invalid", stderr="Could not resolve host", exit_code=6),
+            _bash("cat README.md"),
+            _bash("wget https://b.invalid", stderr="Could not resolve host", exit_code=4),
+            _bash("ls"),
+            _bash("curl -I https://c.invalid", stderr="Could not resolve host", exit_code=6),
+        ]
+        # Same failure class (network) returns after intervening explore — stale plan.
         self.assertEqual(
             progress_pattern_reason(history, nudge_count=0, max_nudges=3),
             "stale_plan",

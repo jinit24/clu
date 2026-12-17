@@ -167,6 +167,20 @@ EXPLORE_ONLY_FINISH_NUDGE = (
     "blocker with evidence. Do not finish after exploration alone."
 )
 
+NO_E2E_PROOF_NUDGE = (
+    "A mutating change landed, but there is still no end-to-end verification after "
+    "it (passing test/build, or a successful service check). Run one concrete "
+    "verification now and only finish with that evidence—or report what blocked "
+    "verification."
+)
+
+# Tasks where a mutate without a follow-up verify is not a respectable finish.
+_E2E_TASK_RE = re.compile(
+    r"\b(fix|implement|patch|repair|install|deploy|serve|configure|build|"
+    r"add|create|write|update|refactor)\b",
+    re.IGNORECASE,
+)
+
 GAVE_UP_NUDGE = (
     "Do not stop or hand the work back to the user yet. Tools are available—use them to "
     "make progress now. Prefer `bash` for local shell/OS actions and inspection. If a "
@@ -453,6 +467,86 @@ def bash_explore_only(tool_call_history: list | None) -> bool:
     return saw_bash
 
 
+def needs_e2e_verification(task: str) -> bool:
+    """True for fix/implement/serve-style tasks that need post-mutate proof."""
+    text = (task or "").strip()
+    if not text:
+        return False
+    # Pure short questions are not E2E work even if they mention "fix".
+    if _SIMPLE_QA_RE.match(text) and len(text) < 120:
+        return False
+    return bool(_E2E_TASK_RE.search(text))
+
+
+def _bash_command(entry: dict) -> str:
+    args = entry.get("args") or entry.get("arguments") or {}
+    if isinstance(args, dict):
+        command = args.get("command")
+        if isinstance(command, str):
+            return command
+    return ""
+
+
+def _exit_code(entry: dict) -> int | None:
+    content = entry.get("content")
+    if isinstance(content, dict) and "exit_code" in content:
+        try:
+            return int(content["exit_code"])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _is_verification_success(entry: dict) -> bool:
+    """Successful test/build/service check that can serve as E2E proof."""
+    name = entry.get("name") or entry.get("tool")
+    if name != "bash":
+        return False
+    if _exit_code(entry) not in (None, 0):
+        return False
+    command = _bash_command(entry).lower()
+    if not command.strip():
+        return False
+    if _looks_mutating(command):
+        # Mutating commands are not verification.
+        return False
+    verify_markers = (
+        "pytest",
+        "python -m pytest",
+        "cargo test",
+        "go test",
+        "npm test",
+        "mvn test",
+        "make test",
+        "make check",
+        "ctest",
+        "curl ",
+        "wget ",
+        "systemctl is-active",
+        "systemctl status",
+    )
+    if any(marker in command for marker in verify_markers):
+        return True
+    if re.search(r"\b(test|verify|healthcheck|smoke)\b", command):
+        return True
+    return False
+
+
+def has_post_mutate_verification(tool_call_history: list | None) -> bool:
+    """True when a successful verification appears after the last mutating bash."""
+    history = list(tool_call_history or [])
+    last_mutate = -1
+    for idx, entry in enumerate(history):
+        name = entry.get("name") or entry.get("tool")
+        if name != "bash":
+            continue
+        if _looks_mutating(_bash_command(entry)):
+            last_mutate = idx
+    if last_mutate < 0:
+        return False
+    return any(_is_verification_success(entry) for entry in history[last_mutate + 1 :])
+
+
 def looks_like_verified_completion(text: str) -> bool:
     lower = (text or "").lower()
     return any(re.search(pattern, lower) for pattern in _VERIFIED_COMPLETION_PATTERNS)
@@ -479,6 +573,9 @@ def is_respectable_finish(
         return False
     if any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS):
         return True
+    if needs_e2e_verification(task) and any_mutating_tool(tool_call_history):
+        # Textual "verified" claims are not enough without a post-mutate check.
+        return has_post_mutate_verification(tool_call_history)
     if looks_like_verified_completion(text):
         return True
     return False
@@ -526,6 +623,15 @@ def premature_finish_reason(
         and not any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS)
     ):
         return "explore_only_finish"
+    if (
+        has_tools
+        and tools_used > 0
+        and needs_e2e_verification(task)
+        and any_mutating_tool(tool_call_history)
+        and not has_post_mutate_verification(tool_call_history)
+        and not any(marker in lower for marker in _LEGITIMATE_EXIT_MARKERS)
+    ):
+        return "no_e2e_proof"
 
     open_ended = is_open_ended_task(task)
     research = needs_in_repo_research(task)
@@ -640,6 +746,8 @@ def nudge_for_reason(reason: str, *, available_tools: list[str] | None = None) -
         return ACTION_WITHOUT_TOOLS_NUDGE + _tool_inventory_suffix(available_tools)
     if reason == "explore_only_finish":
         return EXPLORE_ONLY_FINISH_NUDGE + _tool_inventory_suffix(available_tools)
+    if reason == "no_e2e_proof":
+        return NO_E2E_PROOF_NUDGE + _tool_inventory_suffix(available_tools)
     if reason == "no_pair_consensus":
         return NO_PAIR_CONSENSUS_NUDGE
     if reason == "keep_going":
