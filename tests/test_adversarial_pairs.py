@@ -120,6 +120,20 @@ class AdversarialOptInWiringTests(unittest.TestCase):
             self.assertIn("skeptic", skeptic.system_prompt.lower())
             self.assertIn("CONSENSUS: ACK", skeptic.system_prompt)
             self.assertTrue(skeptic.tools["bash"].read_only)
+            self.assertIn("mailbox", skeptic.tools)
+            self.assertIn("mailbox", challenger.tools)
+            participants = skeptic.tools["mailbox"].call({"action": "participants"})["participants"]
+            self.assertIn("w1", [participant["agent_id"] for participant in participants])
+            sent = skeptic.tools["mailbox"].call({
+                "action": "send", "recipient": "w1", "content": "challenge", "thread_id": "pair-test"
+            })
+            self.assertEqual(sent["status"], "sent")
+            received = challenger.tools["mailbox"].call({
+                "action": "receive", "after_id": 0, "limit": 10
+            })["messages"]
+            self.assertTrue(any(message["content"] == "challenge" for message in received))
+            self.assertNotIn("memory", skeptic.tools)
+            self.assertNotIn("subagent", skeptic.tools)
             self.assertFalse(challenger.tools["bash"].read_only)
             self.assertEqual(plain.max_loop_count, 5)
             self.assertIn("bounded Clu worker", plain.system_prompt)

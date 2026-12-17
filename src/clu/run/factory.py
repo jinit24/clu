@@ -143,9 +143,9 @@ def build_agent(
         debug=debug,
     )
     parent_agent_id = mailbox_parent_agent_id or mailbox_agent_id
-    mailbox_tool_enabled = (
-        enable_mailbox and not _read_only and (not _worker or mailbox_backend is not None)
-    )
+    # Mailbox is a communication capability, not a workspace mutation tool.
+    # Read-only skeptics need it to participate in the required pair debate.
+    mailbox_tool_enabled = enable_mailbox and (not _worker or mailbox_backend is not None)
     parent_mailbox_tool = None
     if mailbox_tool_enabled:
         mailbox_id = mailbox_id or uuid.uuid4().hex
