@@ -12,7 +12,6 @@ import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 _lock = threading.Lock()
 
@@ -20,23 +19,6 @@ _lock = threading.Lock()
 def _path() -> Path:
     root = os.environ.get("CLU_PERF_DIR")
     return (Path(root).expanduser() if root else Path.home() / ".clu" / "perf") / "events.jsonl"
-
-
-def record(name: str, **attrs: Any) -> None:
-    """Record operational event with no arbitrary payload fields."""
-    if os.environ.get("CLU_PERF", "1").strip().lower() in {"0", "false", "no", "off"}:
-        return
-    duration = attrs.get("duration_ms", 0)
-    try:
-        duration = max(0, int(duration))
-    except (ValueError, TypeError, OverflowError):
-        duration = 0
-    try:
-        from clu.perf import enabled, recorder
-        if enabled():
-            recorder().write(name, duration, attrs.get("outcome") != "error", {})
-    except (OSError, ImportError):
-        return
 
 
 def snapshot(directory: str | Path | None = None) -> dict:

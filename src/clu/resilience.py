@@ -189,15 +189,6 @@ def is_recoverable_error(error: BaseException) -> bool:
     return kind in {"cyber_policy", "content_policy", "context_length", "rephrase"}
 
 
-# Back-compat alias used by older call sites / tests.
-def is_recoverable_model_error(error: BaseException) -> bool:
-    return is_recoverable_error(error)
-
-
-def recoverable_model_error_kind(error: BaseException) -> str:
-    return recoverable_error_kind(error)
-
-
 def nudge_for_error(error: BaseException, *, stage: str = "model") -> str:
     """User message that feeds a failed call back into the agent loop."""
     kind = recoverable_error_kind(error)
@@ -237,11 +228,6 @@ def nudge_for_error(error: BaseException, *, stage: str = "model") -> str:
             "failing request unchanged."
         )
     return f"{guidance}\n\nAPI error ({type(error).__name__}): {detail}"
-
-
-def nudge_for_model_error(error: BaseException) -> str:
-    """Back-compat wrapper for ``nudge_for_error(..., stage='model')``."""
-    return nudge_for_error(error, stage="model")
 
 
 def backoff_delay_sec(
