@@ -57,6 +57,17 @@ class InteractiveAgent(BaseAgent):
             self._load_agent_memory()
         self._replay_crash_lesson()
         source = source if source is not None else StdinSteer()
+        interrupt_event = getattr(source, "interrupt_event", None)
+        if interrupt_event is None:
+            interrupt_event = threading.Event()
+            try:
+                source.interrupt_event = interrupt_event
+            except (AttributeError, TypeError):
+                pass
+        self.interrupt_event = interrupt_event
+        for tool in self.tools.values():
+            if hasattr(tool, "interrupt_event"):
+                tool.interrupt_event = interrupt_event
         # Do not synthesize a checkpoint before any real work — that issues a
         # blocking model call on startup and looks like a hang.
         if self._run_started_at is None:
@@ -69,6 +80,11 @@ class InteractiveAgent(BaseAgent):
         waiting_for_user = False
         result: dict | list = {}
         while True:
+            # A previous Escape has already stopped the in-flight operation.
+            # Clear it before waiting, so the next Escape can interrupt the
+            # next task instead of remaining latched across user turns.
+            if waiting_for_user and interrupt_event.is_set():
+                interrupt_event.clear()
             budget_exit = self._budget_exit()
             if budget_exit is not None:
                 self._save_checkpoint()
@@ -82,6 +98,12 @@ class InteractiveAgent(BaseAgent):
             if lines is None:
                 self._save_checkpoint()
                 return _session_result(result)
+            # Local commands such as /status are complete answers in their own
+            # right. Do not turn them into an accidental extra model request
+            # when the user was already waiting at the steer prompt.
+            if waiting_for_user and not lines and not self._awaiting_new_task:
+                # A local command (notably /status) already answered immediately.
+                continue
             if self._awaiting_new_task:
                 lines = []
             while self._awaiting_new_task and not lines:
@@ -117,7 +139,8 @@ class InteractiveAgent(BaseAgent):
             if not waiting_for_user:
                 self._set_steer_waiting(source, False)
             result = self.step()
-            if isinstance(result, dict) and result.get("role") == "exit":
+            interrupted = interrupt_event.is_set()
+            if isinstance(result, dict) and result.get("role") == "exit" and not interrupted:
                 self._save_checkpoint()
                 return result
             # Spend remaining cost/time before waiting on the user again, unless
@@ -128,18 +151,22 @@ class InteractiveAgent(BaseAgent):
                 and result.get("role") != "exit"
                 and self._budget_remaining()
                 and not self._should_accept_finish(result)
+                and not interrupted
             ):
                 if on_result is not None:
                     on_result(result)
                 self._inject_budget_keep_going()
                 waiting_for_user = False
                 continue
-            waiting_for_user = isinstance(result, dict) and result.get("role") != "exit"
-            # Show the turn before checkpoint synthesis so a slow handoff model
-            # call cannot hide the answer.
-            if waiting_for_user and on_result is not None:
+            waiting_for_user = interrupted or (
+                isinstance(result, dict) and result.get("role") != "exit"
+            )
+            # Tool results from an interrupted step are not a user-facing answer.
+            # Show dict-shaped assistant turns before checkpoint synthesis so a
+            # slow handoff call cannot hide the answer.
+            if waiting_for_user and isinstance(result, dict) and on_result is not None:
                 on_result(result)
-            if waiting_for_user and not result.get("tool_calls"):
+            if waiting_for_user and isinstance(result, dict) and not result.get("tool_calls"):
                 self._save_checkpoint()
 
 
@@ -157,7 +184,7 @@ class InteractiveAgent(BaseAgent):
                 else:
                     display.show_details(command[len("/details"):].strip())
             elif command == "/status":
-                print(f"Loops this run: {self.loop_count}; cost: ${self.cost_usd:.4f}; tools: {len(self.tool_call_history)}", file=sys.stderr)
+                self._print_status()
             elif command in {"/checkpoint", "/save"}:
                 self._save_checkpoint()
                 print("Checkpoint saved.", file=sys.stderr)
@@ -200,6 +227,29 @@ class InteractiveAgent(BaseAgent):
             else:
                 kept.append(line)
         return kept
+
+    def _print_status(self) -> None:
+        """Report local progress without waiting for another model response."""
+        latest = self.tool_call_history[-1] if self.tool_call_history else None
+        last_action = ""
+        if isinstance(latest, dict):
+            name = str(latest.get("name") or "tool")
+            args = latest.get("args")
+            if name == "bash" and isinstance(args, dict) and args.get("command"):
+                command = " ".join(str(args["command"]).split())
+                if len(command) > 72:
+                    command = command[:69] + "..."
+                last_action = f"; last action: bash {command}"
+            else:
+                last_action = f"; last action: {name}"
+        interrupted = self.interrupt_event is not None and self.interrupt_event.is_set()
+        phase = "interrupted" if interrupted else "ready / between steps"
+        print(
+            f"Progress: {phase}; loops: {self.loop_count}; "
+            f"cost: ${self.cost_usd:.4f}; tools: {len(self.tool_call_history)}{last_action}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _run_git_diff(self) -> None:
         cwd = next((getattr(tool, "cwd", None) for tool in self.tools if getattr(tool, "cwd", None)), os.getcwd())
@@ -267,7 +317,9 @@ class StdinSteer:
     """Background stdin reader. ``drain`` is non-blocking; ``wait`` blocks.
 
     On a TTY, keystrokes are read in cbreak mode so the live ``steer ›`` line
-    can be redrawn after status output. Piped input stays line-buffered.
+    can be redrawn after status output. Press Escape while Clu is working to
+    interrupt the current model/tool operation and return to the steer prompt.
+    Piped input stays line-buffered.
     """
 
     def __init__(self, stream=None, prompt_stream=None, before_wait=None, display=None):
@@ -276,6 +328,7 @@ class StdinSteer:
         self.display = display
         self.before_wait = before_wait
         self._queue: queue.Queue = queue.Queue()
+        self.interrupt_event = threading.Event()
         self._closed = False
         self._waiting = False
         self._raw = bool(
@@ -327,8 +380,12 @@ class StdinSteer:
 
     def _submit(self, line: str) -> None:
         text = line.rstrip("\n")
-        if not self._waiting and self.display is not None and hasattr(self.display, "note_steer_queued"):
-            if text.strip():
+        if not self._waiting and text.strip():
+            # A submitted line is a steer, not a request to wait for the current
+            # model/tool step to finish. Stop that step now; the agent will put
+            # this line into context before making its next model request.
+            self.interrupt_event.set()
+            if self.display is not None and hasattr(self.display, "note_steer_queued"):
                 self.display.note_steer_queued(text.strip())
         elif self.display is not None and hasattr(self.display, "set_steer_draft"):
             self.display.set_steer_draft("")
@@ -371,6 +428,14 @@ class StdinSteer:
                     line = "".join(buf)
                     buf.clear()
                     self._submit(line)
+                    continue
+                if data == b"\x1b":
+                    # Escape is an out-of-band stop only while Clu is working;
+                    # at the idle prompt it must not consume the user's input.
+                    if not self._waiting:
+                        buf.clear()
+                        self._set_draft("")
+                        self.interrupt_event.set()
                     continue
                 if data in (b"\x7f", b"\b"):
                     if buf:

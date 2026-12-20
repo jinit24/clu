@@ -195,7 +195,7 @@ class TerminalDisplay:
                 self._draw_steer_unlocked(with_hint=False)
 
     def note_steer_queued(self, text: str) -> None:
-        """Confirm a mid-turn steer was queued, then show an empty busy prompt."""
+        """Confirm a steer interrupted the current turn and will be applied next."""
         line = str(text or "").strip()
         self._steer_draft = ""
         self._steer_state = "busy"
@@ -203,7 +203,7 @@ class TerminalDisplay:
         with self._lock:
             self._clear_steer_line_unlocked()
             if self.verbosity != "quiet" and line:
-                queued = f"queued · applies after this step: {_one_line(line, max(20, self._width() - 36))}"
+                queued = f"interrupting · queued next: {_one_line(line, max(20, self._width() - 32))}"
                 self.stream.write(self._encode_stream_text(self._dim(queued)) + "\n")
             self._draw_steer_unlocked(with_hint=False)
 
@@ -532,6 +532,16 @@ class _DisplayTool:
         self.name = tool.name
         if hasattr(tool, "schema"):
             self.schema = tool.schema
+
+    @property
+    def interrupt_event(self):
+        # Expose cancellation hooks on wrapped tools (notably BashTool) to the
+        # interactive agent without coupling the agent to this decorator.
+        return self._tool.interrupt_event
+
+    @interrupt_event.setter
+    def interrupt_event(self, event):
+        self._tool.interrupt_event = event
 
     def call(self, args):
         preview = _args_preview(args) if isinstance(args, dict) else ""

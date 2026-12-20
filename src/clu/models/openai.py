@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import sys
+import threading
 from collections.abc import Callable
 
 from clu.resilience import call_with_retries, is_transient_error
@@ -20,6 +22,46 @@ def _emit_status(on_status, text, last_status):
 _CONTEXT_LIMITS = {
     "gpt-6-luna": (1_050_000, 922_000),
 }
+
+
+_STREAM_END = object()
+
+
+def _iter_stream(stream, cancel_event):
+    """Read a blocking SDK stream in a daemon thread so user input can cancel it."""
+    events: queue.Queue = queue.Queue()
+
+    def read_stream():
+        try:
+            for event in stream:
+                events.put((event, None))
+        except BaseException as error:
+            events.put((None, error))
+        finally:
+            events.put((_STREAM_END, None))
+
+    reader = threading.Thread(target=read_stream, name="clu-model-stream", daemon=True)
+    reader.start()
+    while True:
+        if cancel_event.is_set():
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    # Some SDK iterators do not expose a cross-thread close;
+                    # cancellation still returns control to the agent promptly.
+                    pass
+            raise InterruptedError("Model request interrupted by user")
+        try:
+            event, error = events.get(timeout=0.05)
+        except queue.Empty:
+            continue
+        if error is not None:
+            raise error
+        if event is _STREAM_END:
+            return
+        yield event
 
 
 class OpenAIModel:
@@ -66,12 +108,15 @@ class OpenAIModel:
     def call(self, messages: list[dict], **kwargs) -> dict:
         on_tool_call = kwargs.pop("on_tool_call", None)
         on_status = kwargs.pop("on_status", None)
+        cancel_event = kwargs.pop("cancel_event", None)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Model request interrupted by user")
         if self.reasoning_effort is not None and "reasoning" not in kwargs:
             kwargs["reasoning"] = {"effort": self.reasoning_effort}
 
         formatted = self._format_input(messages)
         try:
-            if on_tool_call is not None or on_status is not None:
+            if on_tool_call is not None or on_status is not None or cancel_event is not None:
                 # A stream can fail after the SDK has returned its iterator, where
                 # the SDK's own request retries no longer apply. Retry transient
                 # failures only while no callback output has escaped to the caller.
@@ -88,7 +133,11 @@ class OpenAIModel:
 
                 def once():
                     return self._create_streaming(
-                        formatted, track(on_tool_call), track(on_status), **kwargs
+                        formatted,
+                        track(on_tool_call),
+                        track(on_status),
+                        cancel_event=cancel_event,
+                        **kwargs,
                     )
 
                 response = call_with_retries(
@@ -147,7 +196,7 @@ class OpenAIModel:
         }
         return message
 
-    def _create_streaming(self, formatted, on_tool_call, on_status, **kwargs):
+    def _create_streaming(self, formatted, on_tool_call, on_status, *, cancel_event=None, **kwargs):
         """Show each function call as the model emits it, before the response ends."""
         kwargs.pop("stream", None)
         stream = self.client.responses.create(
@@ -159,7 +208,8 @@ class OpenAIModel:
         names: dict[int, tuple[str, str | None]] = {}
         response = None
         last_status = None
-        for event in stream:
+        events = _iter_stream(stream, cancel_event) if cancel_event is not None else stream
+        for event in events:
             event_type = self._get(event, "type")
             if event_type == "response.output_item.added":
                 item = self._get(event, "item")

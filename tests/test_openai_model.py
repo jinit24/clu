@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +23,44 @@ class FakeClient:
 
 
 class OpenAIModelTest(unittest.TestCase):
+    def test_cancel_event_closes_a_blocked_response_stream(self):
+        class BlockingStream:
+            def __init__(self):
+                self.closed = threading.Event()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                if not self.closed.wait(timeout=2):
+                    raise AssertionError("stream was not closed after cancellation")
+                raise RuntimeError("stream closed")
+
+            def close(self):
+                self.closed.set()
+
+        stream = BlockingStream()
+        client = FakeClient(stream)
+        model = OpenAIModel(model="test-model", client=client)
+        cancel_event = threading.Event()
+        errors = []
+
+        def call_model():
+            try:
+                model.call([{"role": "user", "content": "hi"}], cancel_event=cancel_event)
+            except Exception as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=call_model)
+        worker.start()
+        cancel_event.set()
+        worker.join(timeout=1)
+
+        self.assertFalse(worker.is_alive(), "cancellation did not unblock the stream")
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], InterruptedError)
+        self.assertTrue(stream.closed.is_set())
+
     def test_gpt_6_luna_exposes_its_context_window(self):
         model = OpenAIModel(model="gpt-6-luna", client=FakeClient({}))
 

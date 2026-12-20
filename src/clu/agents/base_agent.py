@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 import traceback
@@ -73,6 +74,8 @@ class BaseAgent:
         model_retry_max_delay_sec: float = 60.0,
     ):
         self.model = model
+        # InteractiveAgent supplies this event; ordinary one-shot runs leave it unset.
+        self.interrupt_event = None
         self.tool_registry = ToolRegistry(tools, directory=tool_directory)
         # Compatibility for callers that decorate or inspect the built-in tools.
         self.tools = self.tool_registry._tools
@@ -313,7 +316,13 @@ class BaseAgent:
             self.add_to_context({"role": "user", "content": reminder})
             self.logger.info("Injected goal-fade reminder at loop %s", self.loop_count)
         try:
+            if self.interrupt_event is not None and self.interrupt_event.is_set():
+                return {"role": "interrupted", "content": "Interrupted by user."}
             model_call_response = self.query()
+        except InterruptedError:
+            # User steering is a control-flow event, not a failed model call.
+            # Let the interactive session collect the queued direction.
+            return {"role": "interrupted", "content": "Interrupted by user."}
         except Exception as error:
             return self._handle_step_error(error, stage="model")
         if isinstance(model_call_response, dict) and model_call_response.get("role") == "exit":
@@ -704,7 +713,21 @@ class BaseAgent:
             self.cost_usd += self.compactor.cost_usd
 
         def _call_model() -> dict:
-            return self.model.call(messages, **kwargs)
+            model_kwargs = dict(kwargs)
+            event = self.interrupt_event
+            if event is not None:
+                try:
+                    parameters = inspect.signature(self.model.call).parameters.values()
+                    accepts_cancel_event = any(
+                        parameter.name == "cancel_event"
+                        or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                        for parameter in parameters
+                    )
+                except (TypeError, ValueError):
+                    accepts_cancel_event = False
+                if accepts_cancel_event:
+                    model_kwargs["cancel_event"] = event
+            return self.model.call(messages, **model_kwargs)
 
         message = call_with_retries(
             _call_model,
@@ -734,13 +757,21 @@ class BaseAgent:
     def execute_tool_calls(self, model_call_response: dict) -> list[dict]:
         """Execute tool calls requested by the model and add results to context."""
         results = []
-        for tool_call in model_call_response.get("tool_calls", []):
+        tool_calls = model_call_response.get("tool_calls", [])
+        for index, tool_call in enumerate(tool_calls):
             name = tool_call["name"]
             args = tool_call.get("args", {})
-            try:
-                content = self.tool_registry.call(name, args)
-            except Exception as error:
-                content = self._crash_result(name, args, error)
+            if self.interrupt_event is not None and self.interrupt_event.is_set():
+                # Preserve one output per native call_id so the interrupted
+                # response remains a valid transcript for the next API turn.
+                content = {"ok": False, "interrupted": True, "reason": "User provided new direction"}
+            else:
+                try:
+                    content = self.tool_registry.call(name, args)
+                except InterruptedError:
+                    content = {"ok": False, "interrupted": True, "reason": "User provided new direction"}
+                except Exception as error:
+                    content = self._crash_result(name, args, error)
             # Child model spend is returned by SubagentTool and counts against
             # the orchestrator's budget, not just the child's local budget.
             if name == "subagent" and isinstance(content, dict):
