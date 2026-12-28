@@ -25,6 +25,7 @@ from clu.perf import describe_model, enabled, recorder, time_tool, wrap_call
 from clu.tools import BashTool, MailboxTool, MemoryTool, ScheduleTool
 from clu.tools.web import WebFetchTool, WebSearchTool
 from clu.tools.mcp import load_mcp_tools
+from clu.tools.work_items import WorkItemTool
 
 
 def _writable_mailbox_root() -> Path:
@@ -119,6 +120,7 @@ def build_agent(
     max_time_seconds: float | None = None,
     spend_budget: bool = False,
     adversarial_pairs: bool = False,
+    enable_work_items: bool = False,
 ) -> BaseAgent:
     session_path = _session_path
     if session_path is None and context is not None:
@@ -318,6 +320,9 @@ def build_agent(
         **prompt_kwargs,
         tool_directory=tool_directory or os.environ.get("CLU_TOOLS_DIR", "~/.clu/tools"),
     )
+    if enable_work_items:
+        agent.work_items = WorkItemTool(agent.tool_registry)
+        agent.tool_registry.register(agent.work_items)
     agent.max_loop_count = max_loops
     # Longer budgets get more harness nudges; floor is high enough that
     # capability denials and give-ups are pushed before the agent stops.

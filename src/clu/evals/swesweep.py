@@ -176,10 +176,11 @@ def generate_patch(
     max_cost: float = 10.0,
     api_key_env_var: str = "OPENAI_API_KEY",
     enable_subagents: bool = True,
+    enable_work_items: bool = False,
 ) -> dict:
     """Run Clu on one SWE-sweep task checkout and write model.patch + meta.json.
 
-    Uses the normal base prompt (hunt behavior comes from the task text). Higher
+    Optionally require a work-item ledger before exporting a submission. Higher
     default loops/cost and optional subagents are harness knobs only—not a
     sweep-specific prompt mode.
     """
@@ -188,10 +189,14 @@ def generate_patch(
     if not task_dir.is_dir():
         raise FileNotFoundError(f"unknown SWE-sweep task: {task_name}")
     task = load_task(task_dir)
+    run_path = Path(run_dir).expanduser().resolve()
+    if enable_work_items and any(
+        (run_path / name).exists() for name in ("model.patch", "draft.patch", "meta.json")
+    ):
+        raise ValueError("work item mode requires a fresh run directory")
     repo = checkout_task_repo(task, checkout_root=checkout_root, reset=True)
     instruction = localize_instruction(task["instruction"], task["container_workdir"], repo)
 
-    run_path = Path(run_dir).expanduser().resolve()
     run_path.mkdir(parents=True, exist_ok=True)
     (run_path / "instruction.host.md").write_text(instruction)
 
@@ -204,11 +209,16 @@ def generate_patch(
         api_key_env_var=api_key_env_var,
         schedule_root=None,
         enable_subagents=enable_subagents,
+        enable_work_items=enable_work_items,
         enable_web=False,  # fairplay: no out-of-band web
     )
     agent_result = agent.run(instruction)
     patch = collect_patch(repo)
-    patch_path = run_path / "model.patch"
+    work_items = agent_result.get("work_items") if enable_work_items else None
+    incomplete = enable_work_items and (
+        (work_items or {}).get("status") != "complete" or agent_result.get("role") == "exit"
+    )
+    patch_path = run_path / ("draft.patch" if incomplete else "model.patch")
     patch_path.write_text(patch)
     meta = {
         "task": task["name"],
@@ -222,6 +232,9 @@ def generate_patch(
         "loops": agent.loop_count,
         "agent_result": agent_result,
     }
+    if enable_work_items:
+        meta["work_items"] = work_items
+        meta["submission_ready"] = not incomplete
     (run_path / "meta.json").write_text(json.dumps(meta, indent=2, default=str) + "\n")
     return meta
 

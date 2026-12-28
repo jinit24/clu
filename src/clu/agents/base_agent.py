@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 import traceback
@@ -74,6 +75,8 @@ class BaseAgent:
     ):
         self.model = model
         self.tool_registry = ToolRegistry(tools, directory=tool_directory)
+        self.work_items = None
+        self._work_item_finish_nudges = 0
         # Compatibility for callers that decorate or inspect the built-in tools.
         self.tools = self.tool_registry._tools
         self.context: Context = context if context is not None else InMemoryContext()
@@ -133,6 +136,9 @@ class BaseAgent:
         return list(messages)
 
     def run(self, task: str = "") -> dict:
+        if self.work_items is not None:
+            self.work_items.items.clear()
+            self._work_item_finish_nudges = 0
         self.context.clear()
         self.tool_call_history = []
         self.loop_count = 0
@@ -187,6 +193,8 @@ class BaseAgent:
             result = self._exit_with_error(f"Run failed ({type(error).__name__}): {error}", error)
         if isinstance(result, dict) and result.get("role") == "exit":
             self._save_checkpoint()
+        if self.work_items is not None:
+            result = {**result, "work_items": self.work_items.snapshot()}
         return result
 
     def continue_run(self, message: str, *, max_steps: int = 3) -> dict | list[dict]:
@@ -536,6 +544,19 @@ class BaseAgent:
             ):
                 return self._exit_with_error(NUDGE_FATIGUE_EXIT, RuntimeError(NUDGE_FATIGUE_EXIT))
             return results
+        if self.work_items is not None and model_call_response.get("role") != "exit":
+            status = self.work_items.snapshot(include_results=False)
+            if status["status"] == "incomplete":
+                if self._work_item_finish_nudges >= 2:
+                    return {"role": "exit", "content": "WorkItemsIncomplete"}
+                self._work_item_finish_nudges += 1
+                unresolved = status["unresolved_required"]
+                detail = (f"Resolve required items: {json.dumps(unresolved)}."
+                          if unresolved else "Create and accept a required work item.")
+                return self.add_to_context({
+                    "role": "user",
+                    "content": f"Work item completion gate: {detail} Use work_item to inspect state.",
+                })
         reason = None
         if model_call_response.get("role") != "exit":
             reason = premature_finish_reason(
@@ -743,7 +764,7 @@ class BaseAgent:
                 content = self._crash_result(name, args, error)
             # Child model spend is returned by SubagentTool and counts against
             # the orchestrator's budget, not just the child's local budget.
-            if name == "subagent" and isinstance(content, dict):
+            if name in ("subagent", "work_item") and isinstance(content, dict):
                 self.cost_usd += float(content.get("cost_usd", 0.0) or 0.0)
             result = {"role": "tool", "name": name, "content": content}
             history_entry = {"name": name, "args": args, "content": content}

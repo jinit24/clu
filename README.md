@@ -72,6 +72,14 @@ CI: unit tests + Docker on push/PR. Manual `evals.yml` runs the golden demo prov
 | Crashes | bash refuses deleting `.clu` or the session file; escapes are logged in `~/.clu/crashes/events.jsonl` and replayed once |
 | PR fetch | `python -m clu.github_prs --login USER --out DIR` |
 
+For one-shot runs, opt in with `clu --no-interactive --work-items --max-loops 30 "your task"`.
+The built-in `work_item` tool records what needs doing, who will do it (lead,
+subagent, or tool), what came back, and whether the lead accepted the evidence.
+Clu reports an incomplete run unless at least one required item is accepted and
+every required item is accepted. Use plain display to see the
+structured ledger. Worker scope is an assignment; this mode uses Clu's existing
+workspace permissions.
+
 ## Layout
 
 - `src/clu/agents/` — loop, interactive, subagent

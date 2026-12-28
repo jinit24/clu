@@ -23,6 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", default=None)
     parser.add_argument("--mcp-config", default=None, help="JSON MCP stdio server config (or set CLU_MCP_CONFIG); servers execute with your OS permissions")
     parser.add_argument("--max-loops", type=int, default=5)
+    parser.add_argument("--work-items", action="store_true",
+                        help="Track and require acceptance of work items (one-shot only)")
     parser.add_argument("--max-cost", type=float, default=None, help="Stop after this USD spend (unlimited by default)")
     parser.add_argument(
         "--max-time",
@@ -129,6 +131,8 @@ def run_task_command(args, display) -> dict:
         args.interactive = True
         if not args.task and args.fresh:
             args.task = "Work with me on the task I describe next."
+    if getattr(args, "work_items", False) and args.interactive:
+        raise ValueError("--work-items requires --no-interactive")
     if args.session and args.session_file:
         raise ValueError("Use either --session or --session-file, not both")
     if args.session and not args.interactive:
@@ -182,6 +186,7 @@ def run_task_command(args, display) -> dict:
         max_time_seconds=max_time_seconds,
         spend_budget=bool(args.spend_budget),
         adversarial_pairs=bool(args.adversarial_pairs),
+        enable_work_items=getattr(args, "work_items", False),
         api_key_env_var=args.api_key_env_var,
         schedule_root=args.schedule_root or None,
         debug=args.debug,
@@ -256,6 +261,10 @@ def main(argv: list[str] | None = None) -> int:
         display.finish_session(payload)
     elif not turns_shown:
         display.finish(payload)
+    if args.work_items:
+        result = payload["result"]
+        if result.get("role") == "exit" or result.get("work_items", {}).get("status") != "complete":
+            return 1
     return 0
 
 

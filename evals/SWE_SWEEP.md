@@ -54,3 +54,8 @@ PYTHONPATH=src python3 -m clu.evals.swesweep_cli score swe-sweep__click \
 | `evals/swe-sweep/` | Hard discovery benchmark (official tasks) |
 
 Do **not** tune prompts on a single SWE-sweep repo until you hold out others.
+
+For an opt-in run, add `--work-items` to `generate` and use a fresh
+`--run-dir`. Incomplete runs write `draft.patch` instead of `model.patch`
+and exit nonzero. The ledger in `meta.json` records which work was accepted.
+A ready submission still needs the official `score` step.

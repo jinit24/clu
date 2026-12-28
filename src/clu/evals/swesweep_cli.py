@@ -40,6 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     gen_p.add_argument("--model", default="gpt-5.6-luna")
     gen_p.add_argument("--max-loops", type=int, default=200)
     gen_p.add_argument("--max-cost", type=float, default=10.0)
+    gen_p.add_argument("--work-items", action="store_true",
+                       help="Require work item acceptance before exporting model.patch")
     gen_p.add_argument("--api-key-env-var", default="OPENAI_API_KEY")
     gen_p.add_argument(
         "--enable-subagents",
@@ -97,9 +99,10 @@ def main(argv: list[str] | None = None) -> int:
             max_cost=args.max_cost,
             api_key_env_var=args.api_key_env_var,
             enable_subagents=args.enable_subagents,
+            enable_work_items=args.work_items,
         )
         print(json.dumps({k: result[k] for k in result if k != "agent_result"}, indent=2))
-        return 0
+        return 0 if result.get("submission_ready", True) else 1
 
     if args.command == "score":
         result = score_with_sweep(
