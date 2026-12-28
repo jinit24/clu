@@ -17,6 +17,7 @@ from clu.prompts.adversarial_pair import (
     ADVERSARIAL_VERIFIER_ADDENDUM,
 )
 from clu.prompts.subagent import SUBAGENT_SYSTEM_PROMPT
+from clu.prompts.work_items import WORK_ITEM_GUIDANCE
 from clu.context.compactor import ContextCompactor
 from clu.context import Context, InMemoryContext
 from clu.dotenv import load_dotenv
@@ -306,6 +307,8 @@ def build_agent(
                     "Cite CONSENSUS:/UNRESOLVED: when available, but finish after your own "
                     "verification if the pair stalls. Mailbox messages are durable.\n"
                 )
+        if enable_work_items:
+            prompt += "\n\n" + WORK_ITEM_GUIDANCE
         prompt_kwargs = {"system_prompt": prompt}
     else:
         prompt_kwargs = {}

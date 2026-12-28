@@ -77,8 +77,9 @@ The built-in `work_item` tool records what needs doing, who will do it (lead,
 subagent, or tool), what came back, and whether the lead accepted the evidence.
 Clu reports an incomplete run unless at least one required item is accepted and
 every required item is accepted. Use plain display to see the
-structured ledger. Worker scope is an assignment; this mode uses Clu's existing
-workspace permissions.
+structured ledger. Try it on a task with several deliverables, an independent
+review, or a reproducible check to track. For a quick lookup, leave the mode off.
+Worker scope is an assignment; this mode uses Clu's existing workspace permissions.
 
 ## Layout
 

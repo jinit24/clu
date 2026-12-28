@@ -117,3 +117,25 @@ class WorkItemsTest(unittest.TestCase):
         blocked = self.call("resolve", id=item, decision="block", evidence="Fixture unavailable.")
         self.assertEqual(blocked.get("item", {}).get("state"), "blocked")
         self.assertEqual(self.call("list")["unresolved_required"], [item])
+
+    def test_work_item_guidance_is_sent_only_when_enabled(self):
+        class PromptRecorder:
+            def __init__(self):
+                self.system_prompt = None
+
+            def call(self, messages, **kwargs):
+                self.system_prompt = messages[0]["content"]
+                return {"role": "assistant", "content": "Done."}
+
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                agent = build_agent("demo", "demo", None, None, 1,
+                                    schedule_root=None, enable_mailbox=False,
+                                    system_prompt="Custom task prompt.",
+                                    enable_work_items=enabled)
+                recorder = PromptRecorder()
+                agent.model = recorder
+                agent.run("Say hello.")
+                self.assertTrue(recorder.system_prompt.startswith("Custom task prompt."))
+                self.assertEqual("work_item" in recorder.system_prompt, enabled)
+                self.assertEqual("work_item" in agent.tool_registry.names(), enabled)
