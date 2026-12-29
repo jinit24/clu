@@ -264,6 +264,8 @@ def score_with_sweep(
         "eval",
         task_name,
         str(patch),
+        "--output",
+        str(jobs),
     ]
     # Prefer project-local uv env inside the cloned swe-sweep tree.
     result = subprocess.run(
