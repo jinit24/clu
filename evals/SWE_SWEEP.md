@@ -63,3 +63,28 @@ For an opt-in run, add `--work-items` to `generate` and use a fresh
 `--run-dir`. Incomplete runs write `draft.patch` instead of `model.patch`
 and exit nonzero. The ledger in `meta.json` records which work was accepted.
 A ready submission still needs the official `score` step.
+
+## Run the full suite
+
+From the Clu repository root with the model credential already exported, run:
+
+```bash
+PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" \
+  evals/swe-sweep/.venv/bin/harbor run \
+  --path evals/swe-sweep/tasks \
+  --agent clu.evals.swesweep_harbor_agent:CluSweSweepAgent \
+  --jobs-dir evals/runs/swe-sweep-full \
+  --n-concurrent 2 --yes
+```
+
+The suite runner uses one fresh `gpt-6.2-sol` session per repository, with
+75 parent turns, a six-minute agent budget, a $0.35 agent budget, and
+20 initial turns per worker. Docker build and verifier time are separate.
+Harbor runs the agent in the task environment with local memory and installed
+tools disabled, then grades its patch in the official separate verifier.
+Use `--include-task-name swe-sweep__click` to smoke
+test the setup, and set Harbor's CPU, memory, and storage overrides as needed
+for the local Docker VM.
+
+After grading starts, run `sweep info --per-task <job-dir>` from the SWE-sweep
+environment for per-repository and aggregate scores.

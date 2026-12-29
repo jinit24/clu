@@ -57,7 +57,13 @@ async def resolve_harbor_workdir(environment) -> str | None:
     return None
 
 
-def build_harbor_shell(environment, loop: asyncio.AbstractEventLoop, workdir: str | None = "/app"):
+def build_harbor_shell(
+    environment,
+    loop: asyncio.AbstractEventLoop,
+    workdir: str | None = "/app",
+    *,
+    workspace_label: str = "Terminal-Bench",
+):
     """Shell tool that executes inside the Harbor sandbox (same schema as BashTool).
 
     Parent and workers share one lock so concurrent agents cannot race mutating
@@ -78,7 +84,7 @@ def build_harbor_shell(environment, loop: asyncio.AbstractEventLoop, workdir: st
             schema_cwd = workdir if workdir is not None else "/"
             self.schema = BashTool(cwd=schema_cwd, read_only=read_only).schema
             self.schema["description"] = (
-                "Run a shell command in this Terminal-Bench task workspace."
+                f"Run a shell command in this {workspace_label} task workspace."
                 + (" Read-only: mutating commands are blocked." if read_only else "")
             )
             self._workdir = workdir
@@ -228,8 +234,9 @@ class CluTerminalBenchAgent(HarborAgent):
             # Persist partial trajectory when Harbor times out / cancels the trial.
             self._record_run_metadata(context, agent, result)
 
-    def _record_run_metadata(self, context, agent, result) -> None:
-        model_name = os.getenv("CLU_MODEL", os.getenv("TBENCH_MODEL", "gpt-6-luna"))
+    def _record_run_metadata(self, context, agent, result, *, model_name=None) -> None:
+        if model_name is None:
+            model_name = os.getenv("CLU_MODEL", os.getenv("TBENCH_MODEL", "gpt-6-luna"))
         context.cost_usd = getattr(agent, "cost_usd", 0.0) or 0.0
         messages = []
         try:
