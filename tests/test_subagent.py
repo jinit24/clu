@@ -30,6 +30,24 @@ class SubagentBudgetTests(unittest.TestCase):
 
 
 class SubagentToolTests(unittest.TestCase):
+    def test_large_result_preserves_whether_worker_completed(self):
+        for role, status in (("assistant", "completed"), ("exit", "incomplete")):
+            with self.subTest(role=role):
+                child = Mock()
+                child.run.return_value = {"role": role, "content": "finding " * 1000}
+                child.cost_usd = 0.02
+                child.loop_count = 6
+                tool = SubagentTool(lambda: child, max_result_chars=1024)
+
+                result = tool.call({"task": "audit parser behavior"})
+
+                self.assertEqual(result["status"], status)
+                self.assertTrue(result["result_truncated"])
+                self.assertEqual(result["result"]["role"], role)
+                self.assertTrue(result["result"]["content"].startswith("finding "))
+                self.assertLess(len(result["result"]["content"]), 1024)
+                self.assertEqual(result["cost_usd"], 0.02)
+
     def test_child_receives_task_and_returns_accounted_bounded_result(self):
         child = Mock()
         child.run.return_value = {"role": "assistant", "content": "found src/a.py:10"}

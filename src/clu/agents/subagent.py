@@ -558,15 +558,30 @@ class SubagentTool:
         self._record_cost(child, payload, session)
         rendered = json.dumps(payload, ensure_ascii=False, default=str)
         if len(rendered) > self.max_result_chars:
-            payload = {
-                "status": "truncated",
-                "session_id": session_id,
-                "result": rendered[: self.max_result_chars] + "...[truncated]",
-                "cost_usd": payload["cost_usd"],
-                "total_cost_usd": cost,
-                "loops": payload["loops"],
-                "followups_remaining": payload["followups_remaining"],
-            }
+            # Limit the output preview without changing the worker's outcome.
+            # Consumers such as work items use status to decide whether the
+            # worker returned evidence that can be reviewed.
+            payload.pop("messages", None)
+            content = result.get("content", "")
+            if not isinstance(content, str):
+                content = json.dumps(content, ensure_ascii=False, default=str)
+            payload["result_truncated"] = True
+            preview = {"role": result.get("role"), "content": ""}
+            payload["result"] = preview
+            suffix = "...[truncated]"
+            overhead = len(json.dumps(payload, ensure_ascii=False, default=str))
+            available = max(0, self.max_result_chars - overhead)
+            if len(json.dumps(content, ensure_ascii=False)) - 2 <= available:
+                preview["content"] = content
+            elif available >= len(suffix):
+                left, right = 0, min(len(content), available - len(suffix))
+                while left < right:
+                    mid = (left + right + 1) // 2
+                    if len(json.dumps(content[:mid] + suffix, ensure_ascii=False)) - 2 <= available:
+                        left = mid
+                    else:
+                        right = mid - 1
+                preview["content"] = content[:left] + suffix
         self.results.append(payload)
         return payload
 
