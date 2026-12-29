@@ -29,7 +29,7 @@ PYTHONPATH=src python3 -m clu.run "Summarize this repo." \
 
 Useful flags: `--model-provider`, `--model`, `--cwd`, `--max-loops`, `--max-cost`,
 `--interactive` (default), `--no-interactive` (one-shot), `--session-file`,
-`--resume`. Run output is JSON on stdout.
+`--resume`. Pass `--display plain` for JSON on stdout.
 
 ```bash
 docker compose build && docker compose run --rm clu
@@ -95,6 +95,28 @@ Worker scope is an assignment; this mode uses Clu's existing workspace permissio
 ### Interactive sessions
 
 Interactive conversations are saved automatically as JSONL under `.clu/sessions/` at the git root of the directory you launched from (private local state, ignored by Git). The `clu` command sets `CLU_ROOT` and keeps those sessions in the clu checkout, so the same names work from any directory. Tool commands still run in the directory where you started `clu`. Type `/help` in a running session for local commands: `/status`, `/diff`, `/compact`, `/checkpoint`, `/resume [query]`, `/new`, and `/exit` (also `/quit`). `clu --version` prints the CLI version; `clu --search-sessions QUERY` filters saved conversations. Run `clu` to start an interactive conversation, `clu /resume` (or `clu --resume-session [search text]`) to find and resume a previous one, and `clu --list-sessions` to list saved sessions. Use `clu --resume-latest` to reopen the most recently updated one. In a running chat, `/help`, `/status`, and `/checkpoint` are available; `/resume` prints the resume command. Use `--session-file PATH --resume-file` for explicit JSONL history. Raise `--max-loops` / `--max-cost` for long tasks; use `--no-interactive` for one-shot runs.
+
+### Working while Clu runs
+
+Clu keeps a single timeline: each meaningful batch of actions has a short purpose and an outcome.
+Open `/details [number]` for the raw command and output or `/timeline` to revisit recent steps.
+Saved sessions reopen their recent timeline without starting another model request.
+Answers can include Markdown tables, which wrap to the terminal width.
+
+| Input | While a task is running |
+|---|---|
+| `/status`, `/details`, `/timeline`, `/diff` | Inspect progress, recent steps, or workspace changes without pausing the run |
+| Enter | Queue your follow-up for the next step |
+| `/queue`, `/queue edit ID MESSAGE`, `/queue remove ID` | Inspect or revise pending follow-ups |
+| `/steer now MESSAGE` | Ask Clu to stop the current step and apply this instruction first |
+| Esc | Stop the current step and keep your input draft |
+
+`--effort auto` is the default. **Quick** accepts a direct answer without requiring tool calls,
+**Normal** checks changes after the last edit, and **Deep** tracks required outcomes and their tool evidence.
+Use `--effort quick|normal|deep` at launch or `/effort quick|normal|deep|auto` in a session.
+A change to effort applies at the next step. Set `--max-time` or `--max-cost` when you want a
+budget; Deep reports open work when it reaches the limit. Reopen a saved Deep session and type
+`Continue` to pick up the tracked outcomes.
 
 ### Local operations dashboard
 

@@ -22,7 +22,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-key-env-var", default="OPENAI_API_KEY")
     parser.add_argument("--cwd", default=None)
     parser.add_argument("--mcp-config", default=None, help="JSON MCP stdio server config (or set CLU_MCP_CONFIG); servers execute with your OS permissions")
-    parser.add_argument("--max-loops", type=int, default=5)
+    parser.add_argument("--max-loops", type=int, default=None, help="One-shot model call cap (5, or 40 for Deep)")
+    parser.add_argument("--effort", choices=["auto", "quick", "normal", "deep"], default="auto",
+                        help="Choose how much work and verification the task needs")
     parser.add_argument("--subagent-max-loops", type=int,
                         help="Override the initial model turn cap for each subagent")
     parser.add_argument("--work-items", action="store_true",
@@ -78,10 +80,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_display(name: str, expand: bool, stream=None, verbosity: str = "normal"):
+def build_display(name: str, expand: bool, stream=None, verbosity: str = "normal", *, interactive=False):
     stream = stream or sys.stdout
     if name == "plain":
         return PlainDisplay(stream)
+    if interactive:
+        from clu.run.timeline import TimelineDisplay
+        return TimelineDisplay(stream, expand=expand, verbosity=verbosity)
     return TerminalDisplay(stream, expand=expand, verbosity=verbosity)
 
 
@@ -125,14 +130,8 @@ def run_task_command(args, display) -> dict:
         args.interactive = True
         if args.task is None:
             args.task = ""
-    if args.task is None and not args.list_sessions and not args.session and not args.resume_file and not args.resume_session and not args.resume_latest:
-        try:
-            args.task = "" if args.fresh else input("What should we work on? ").strip()
-        except EOFError:
-            args.task = ""
-        args.interactive = True
-        if not args.task and args.fresh:
-            args.task = "Work with me on the task I describe next."
+    if args.task is None:
+        args.task = ""
     if getattr(args, "work_items", False) and args.interactive:
         raise ValueError("--work-items requires --no-interactive")
     if args.session and args.session_file:
@@ -146,28 +145,30 @@ def run_task_command(args, display) -> dict:
     if args.resume_file and not args.session_file:
         raise ValueError("--resume requires --session-file")
     store = SessionStore()
-    if args.session and args.task is None:
-        args.task = ""
     session_name = None
+    timeline_tty = hasattr(display, "show_session") and getattr(display, "_tty", False)
     if args.session:
         context = store.open(args.session)
         session_name = args.session
     elif args.interactive and not args.session_file:
         session_name, context = store.create(args.task)
-        print(f"Session: {session_name} (saved in {store.directory})", file=sys.stderr, flush=True)
-        print(f"Restore with: clu --interactive --session {shlex.quote(session_name)} Continue", file=sys.stderr, flush=True)
+        if timeline_tty:
+            display.show_session(session_name)
+        else:
+            print(f"Session: {session_name} (saved in {store.directory})", file=sys.stderr, flush=True)
+            print(f"Restore with: clu --interactive --session {shlex.quote(session_name)}", file=sys.stderr, flush=True)
     else:
         context = JsonlContext(args.session_file, resume=args.resume_file) if args.session_file else None
     if context is not None and session_name is None:
         session_path = str(context.path.resolve())
-        print(f"Session file: {session_path}", file=sys.stderr, flush=True)
-        resume_path = shlex.quote(session_path)
-        print(
-            f"Resume later with: python -m clu.run --interactive "
-            f"--session-file {resume_path} --resume-file Continue (or: clu --interactive --session-file {resume_path} --resume-file Continue)",
-            file=sys.stderr,
-            flush=True,
-        )
+        if timeline_tty:
+            display.show_session(context.path.name)
+        else:
+            print(f"Session file: {session_path}", file=sys.stderr, flush=True)
+            print(
+                f"Resume later with: python -m clu.run --interactive --session-file {shlex.quote(session_path)} --resume-file",
+                file=sys.stderr, flush=True,
+            )
     agent_kwargs = {"context": context} if context is not None else {}
     if args.interactive and context is not None:
         agent_kwargs["checkpoint_store"] = CheckpointStore(context.path)
@@ -178,13 +179,19 @@ def run_task_command(args, display) -> dict:
         max_time_seconds = parse_duration_seconds(args.max_time)
     if args.spend_budget and args.max_cost is None and max_time_seconds is None:
         raise ValueError("--spend-budget requires --max-cost and/or --max-time")
+    from clu.agents.effort import select_effort
+
+    effort = "normal" if args.spend_budget and args.effort == "auto" else args.effort
+    max_loops = args.max_loops
+    if max_loops is None:
+        max_loops = 40 if select_effort(args.task or "", effort) == "deep" else 5
     agent = build_agent(
         model_provider=args.model_provider,
         model=args.model,
         cwd=args.cwd,
         mcp_config=args.mcp_config or os.environ.get("CLU_MCP_CONFIG"),
         max_cost=args.max_cost,
-        max_loops=args.max_loops,
+        max_loops=max_loops,
         subagent_max_loops=args.subagent_max_loops,
         max_time_seconds=max_time_seconds,
         spend_budget=bool(args.spend_budget),
@@ -195,7 +202,15 @@ def run_task_command(args, display) -> dict:
         debug=args.debug,
         **agent_kwargs,
     )
+    agent.effort_preference = effort
     attach_display(agent, display)
+    if context is not None and hasattr(display, "bind_session"):
+        display.bind_session(context.path, resume=bool(context.messages()))
+    if context is not None:
+        agent.resume_command = (
+            f"clu --session {shlex.quote(session_name)}" if session_name
+            else f"clu --interactive --session-file {shlex.quote(str(context.path.resolve()))} --resume-file"
+        )
     shown = {"turns": 0}
 
     def on_result(result) -> None:
@@ -215,7 +230,12 @@ def run_task_command(args, display) -> dict:
             steer_kwargs["display"] = display
             # Keep before_wait for plain/legacy callers; terminal uses display.
             steer_kwargs["before_wait"] = display.prompt_steer
-        result = agent.run(args.task, source=StdinSteer(**steer_kwargs), on_result=on_result)
+        source = StdinSteer(local_command=getattr(agent, "run_local_command", None), **steer_kwargs)
+        try:
+            result = agent.run(args.task, source=source, on_result=on_result)
+        finally:
+            if hasattr(source, "close"):
+                source.close()
     else:
         result = agent.run(args.task)
     return {
@@ -224,10 +244,7 @@ def run_task_command(args, display) -> dict:
         "loops": agent.loop_count,
         "tool_calls": agent.tool_call_history,
         "turns_shown": shown["turns"] > 0,
-        "resume_command": (
-            f"clu --interactive --session {shlex.quote(session_name)} Continue"
-            if session_name else None
-        ),
+        "resume_command": getattr(agent, "resume_command", None),
     }
 
 
@@ -255,17 +272,23 @@ def main(argv: list[str] | None = None) -> int:
         args.interactive = False
     if explicitly_one_shot:
         args.interactive = False
-    display = build_display(args.display, args.expand, verbosity=args.verbosity)
-    if args.interactive and args.display == "terminal":
+    display = build_display(args.display, args.expand, verbosity=args.verbosity, interactive=args.interactive)
+    if args.interactive and args.display == "terminal" and not (args.list_sessions or args.search_sessions is not None):
         display.show_banner()
     payload = run_task_command(args, display)
     turns_shown = payload.pop("turns_shown", False)
+    if hasattr(display, "close_composer"):
+        display.close_composer()
+    result = payload.get("result", {})
     if args.display == "terminal" and args.interactive and turns_shown:
+        if result.get("role") == "exit" and result.get("content") not in {"SessionList", "Cancelled", "Session closed"}:
+            display.finish(payload)
         display.finish_session(payload)
     elif not turns_shown:
         display.finish(payload)
+    if result.get("status") == "partial" and hasattr(display, "show_work_progress"):
+        display.show_work_progress(result)
     if args.work_items:
-        result = payload["result"]
         if result.get("role") == "exit" or result.get("work_items", {}).get("status") != "complete":
             return 1
     return 0

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import inspect
 import json
 import logging
+import os
+import threading
 import time
 import traceback
 
@@ -33,6 +36,8 @@ from clu.agents.stuck_policy import (
 )
 from clu.agents.task_policy import (
     is_respectable_finish,
+    any_mutating_tool,
+    has_post_mutate_verification,
     missing_pair_consensus_reason,
     nudge_for_reason,
     premature_finish_reason,
@@ -46,6 +51,9 @@ from clu.resilience import (
     nudge_for_error,
 )
 from clu.tools.registry import ToolRegistry
+
+
+from clu.agents.effort import EFFORT_MODES, WorkProgress, _GUIDANCE, _REASONING, select_effort, tool_outcome
 
 
 class BaseAgent:
@@ -71,8 +79,11 @@ class BaseAgent:
         model_max_retries: int = 5,
         model_retry_base_delay_sec: float = 1.0,
         model_retry_max_delay_sec: float = 60.0,
+        effort: str | None = None,
     ):
         self.model = model
+        # InteractiveAgent supplies this event; ordinary one-shot runs leave it unset.
+        self.interrupt_event = None
         self.tool_registry = ToolRegistry(tools, directory=tool_directory)
         self.work_items = None
         self._work_item_finish_nudges = 0
@@ -126,8 +137,65 @@ class BaseAgent:
         self.adversarial_pairs = False
         # Soft gate can be disabled for time-boxed evals (e.g. Terminal-Bench).
         self.adversarial_require_consensus = False
+        self.effort_preference = effort
+        self.effort_mode = None
+        self._pending_effort = None
+        self._task_history_start = 0
+        self._task_loop_start = 0
+        self._restored_deep_task = False
+        self.work_progress = WorkProgress(self._task_history)
+
         if self.spend_budget and self.max_cost_usd is None and self.max_time_seconds is None:
             raise ValueError("spend_budget requires max_cost and/or max_time_seconds")
+
+    def _task_history(self) -> list[dict]:
+        return self.tool_call_history[self._task_history_start:]
+
+    def begin_task(self, task: str) -> None:
+        self._active_task = task
+        self._restored_deep_task = False
+        self._task_history_start = len(self.tool_call_history)
+        self._task_loop_start = self.loop_count
+        self._error_recovery_nudges = 0
+        self.work_progress = WorkProgress(self._task_history)
+        self._apply_effort()
+        display = getattr(self, "terminal_display", None)
+        if display is not None and hasattr(display, "show_request"):
+            display.show_request(task)
+
+    def request_effort(self, mode: str) -> None:
+        if mode not in EFFORT_MODES:
+            raise ValueError("Choose auto, quick, normal, or deep.")
+        self._pending_effort = mode
+
+    def _apply_effort(self) -> None:
+        pending = self._pending_effort
+        if pending is not None:
+            self.effort_preference = pending
+            self._pending_effort = None
+        self.effort_mode = (
+            ("deep" if self._restored_deep_task and self.effort_preference == "auto" else
+             select_effort(self._active_task, self.effort_preference))
+            if self.effort_preference is not None else None
+        )
+
+    def effort_status(self) -> str:
+        label = (self.effort_mode or self.effort_preference or "auto").capitalize()
+        if self.effort_mode == "deep" and self.work_progress.items:
+            verified = sum(item["state"] == "verified" for item in self.work_progress.items)
+            label += f" · {verified}/{len(self.work_progress.items)} verified"
+        pending = self._pending_effort
+        if pending:
+            label += f" · {pending} queued for next step"
+        return label
+
+    def _partial_result(self, result: dict) -> dict:
+        if self.effort_mode != "deep" or result.get("role") != "exit":
+            return result
+        items = self.work_progress.snapshot()
+        next_step = next((item["outcome"] for item in items if item["state"] == "open"), None)
+        return {**result, "status": "partial", "work_progress": items,
+                "next_step": next_step or "Review the remaining blockers or resume with a fresh budget."}
 
     def add_to_context(self, *messages: dict) -> list[dict]:
         self.logger.debug(messages)  # set log level to debug to see
@@ -141,7 +209,7 @@ class BaseAgent:
         self.context.clear()
         self.tool_call_history = []
         self.loop_count = 0
-        self._active_task = task
+        self.begin_task(task)
         self._ran = True
         self._early_exit_nudges = 0
         self._keep_going_nudges = 0
@@ -200,7 +268,7 @@ class BaseAgent:
             self._save_checkpoint()
         if self.work_items is not None:
             result = {**result, "work_items": self.work_items.snapshot()}
-        return result
+        return self._partial_result(result) if isinstance(result, dict) else result
 
     def continue_run(self, message: str, *, max_steps: int = 3) -> dict | list[dict]:
         """Continue the existing conversation for a bounded number of model turns."""
@@ -210,7 +278,7 @@ class BaseAgent:
             return {"role": "exit", "content": "Follow-up must be a non-empty string"}
         if not isinstance(max_steps, int) or isinstance(max_steps, bool) or max_steps < 1:
             return {"role": "exit", "content": "max_steps must be a positive integer"}
-        self._active_task = message.strip()
+        self.begin_task(message.strip())
         self._loop_limit = self.loop_count + max_steps
         self._early_exit_nudges = 0
         self._keep_going_nudges = 0
@@ -307,14 +375,52 @@ class BaseAgent:
             self.logger.warning("Could not update session checkpoint: %s", exc)
 
     def _repo_root(self) -> str | None:
-        for tool in self.tools:
-            cwd = getattr(tool, "cwd", None)
-            if cwd:
-                return str(cwd)
-        return None
+        return self._workspace()
 
     def step(self) -> dict | list[dict]:
-        """Query the LM, execute actions."""
+        """Query the LM, execute actions, and keep the visible step in sync."""
+        display = getattr(self, "terminal_display", None)
+        self._apply_effort()
+        before = len(self.tool_call_history)
+        event = self.interrupt_event
+        deadline_event = threading.Event()
+        timer = None
+        tools = []
+        if self._run_deadline is not None:
+            delay = self._run_deadline - time.monotonic()
+            if delay <= 0:
+                return self._budget_exit()
+            if event is None:
+                self.interrupt_event = threading.Event()
+                tools = [tool for tool in self.tools.values() if hasattr(tool, "interrupt_event")]
+                for tool in tools:
+                    tool.interrupt_event = self.interrupt_event
+            step_event = self.interrupt_event
+
+            def expire():
+                deadline_event.set()
+                step_event.set()
+
+            timer = threading.Timer(delay, expire)
+            timer.daemon = True
+            timer.start()
+        if display is not None and hasattr(display, "begin_model"):
+            display.begin_model(self.effort_mode)
+        try:
+            result = self._step()
+            return self._budget_exit() if deadline_event.is_set() else result
+        finally:
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+            interrupted = self.interrupt_event is not None and self.interrupt_event.is_set()
+            self.interrupt_event = event
+            for tool in tools:
+                tool.interrupt_event = event
+            if display is not None and hasattr(display, "end_step"):
+                display.end_step(self.tool_call_history[before:], interrupted=interrupted, timed_out=deadline_event.is_set())
+
+    def _step(self) -> dict | list[dict]:
         reminder = goal_fade_reminder(
             self._active_task,
             loop_count=self.loop_count,
@@ -326,12 +432,21 @@ class BaseAgent:
             self.add_to_context({"role": "user", "content": reminder})
             self.logger.info("Injected goal-fade reminder at loop %s", self.loop_count)
         try:
+            if self.interrupt_event is not None and self.interrupt_event.is_set():
+                return {"role": "interrupted", "content": "Interrupted by user."}
             model_call_response = self.query()
+        except InterruptedError:
+            # User steering is a control-flow event, not a failed model call.
+            # Let the interactive session collect the queued direction.
+            return {"role": "interrupted", "content": "Interrupted by user."}
         except Exception as error:
             return self._handle_step_error(error, stage="model")
         if isinstance(model_call_response, dict) and model_call_response.get("role") == "exit":
             self.logger.error("Agent stopped cleanly: %s", model_call_response.get("content", "unknown error"))
             return model_call_response
+        display = getattr(self, "terminal_display", None)
+        if display is not None and hasattr(display, "begin_step"):
+            display.begin_step(model_call_response)
         try:
             return self._process_model_response(model_call_response)
         except Exception as error:
@@ -406,10 +521,13 @@ class BaseAgent:
         self._error_recovery_nudges = value
 
     def _process_model_response(self, model_call_response: dict) -> dict | list[dict]:
+        def work_history():
+            return self._task_history() if self.effort_mode else self.tool_call_history
+
         if model_call_response.get("tool_calls"):
             stuck_block = proposed_action_while_stuck_reason(
                 model_call_response.get("tool_calls", []),
-                self.tool_call_history,
+                work_history(),
                 nudge_count=self._stuck_nudges,
                 max_nudges=self.max_stuck_nudges,
             )
@@ -426,7 +544,7 @@ class BaseAgent:
                 return [*blocked, nudge]
             osc_block = proposed_action_while_oscillating_reason(
                 model_call_response.get("tool_calls", []),
-                self.tool_call_history,
+                work_history(),
                 nudge_count=self._oscillation_nudges,
                 max_nudges=self.max_oscillation_nudges,
             )
@@ -443,7 +561,7 @@ class BaseAgent:
                 return [*blocked, nudge]
             progress_block = proposed_action_while_no_progress_reason(
                 model_call_response.get("tool_calls", []),
-                self.tool_call_history,
+                work_history(),
                 nudge_count=self._progress_nudges,
                 max_nudges=self.max_progress_nudges,
                 loop_count=self.loop_count,
@@ -467,18 +585,18 @@ class BaseAgent:
                 max_oscillation_nudges=self.max_oscillation_nudges,
                 progress_nudges=self._progress_nudges,
                 max_progress_nudges=self.max_progress_nudges,
-                tool_call_history=self.tool_call_history,
+                tool_call_history=work_history(),
                 loop_count=self.loop_count,
                 max_loop_count=self.max_loop_count,
             ):
                 return self._exit_with_error(NUDGE_FATIGUE_EXIT, RuntimeError(NUDGE_FATIGUE_EXIT))
             results = self.execute_tool_calls(model_call_response)
-            ceiling = env_ceiling_exit_reason(self.tool_call_history)
+            ceiling = env_ceiling_exit_reason(work_history())
             if ceiling:
                 self.logger.error("Environment ceiling reached (%s)", ceiling)
                 return self._exit_with_error(ceiling, RuntimeError(ceiling))
             stuck = stuck_pattern_reason(
-                self.tool_call_history,
+                work_history(),
                 nudge_count=self._stuck_nudges,
                 max_nudges=self.max_stuck_nudges,
             )
@@ -490,7 +608,7 @@ class BaseAgent:
                 self.logger.info("Stuck-pattern nudge (%s)", stuck)
                 return [*results, nudge]
             oscillating = oscillation_pattern_reason(
-                self.tool_call_history,
+                work_history(),
                 nudge_count=self._oscillation_nudges,
                 max_nudges=self.max_oscillation_nudges,
             )
@@ -502,7 +620,7 @@ class BaseAgent:
                 self.logger.info("Oscillation-pattern nudge (%s)", oscillating)
                 return [*results, nudge]
             no_progress = progress_pattern_reason(
-                self.tool_call_history,
+                work_history(),
                 nudge_count=self._progress_nudges,
                 max_nudges=self.max_progress_nudges,
                 loop_count=self.loop_count,
@@ -522,7 +640,7 @@ class BaseAgent:
                 max_oscillation_nudges=self.max_oscillation_nudges,
                 progress_nudges=self._progress_nudges,
                 max_progress_nudges=self.max_progress_nudges,
-                tool_call_history=self.tool_call_history,
+                tool_call_history=work_history(),
                 loop_count=self.loop_count,
                 max_loop_count=self.max_loop_count,
             ):
@@ -543,10 +661,36 @@ class BaseAgent:
                 })
         reason = None
         if model_call_response.get("role") != "exit":
+            history = self._task_history() if self.effort_mode else self.tool_call_history
+            if self.effort_mode == "quick":
+                return model_call_response
+            if self.effort_mode == "deep":
+                items = self.work_progress.snapshot()
+                incomplete = [item for item in items if item["state"] == "open"]
+                if not items or incomplete:
+                    return self.add_to_context({
+                        "role": "user",
+                        "content": "Deep work is unfinished. " + (
+                            f"Continue with the next open item: {incomplete[0]['outcome']}."
+                            if incomplete else "Record all required outcomes using work_progress(plan) and verify them."
+                        ),
+                    })
+                if any(item["state"] == "blocked" for item in items):
+                    return self._partial_result({
+                        "role": "exit", "content": model_call_response.get("content") or "Deep work is blocked."
+                    })
+            if (
+                self.effort_mode in {"normal", "deep"} and any_mutating_tool(history)
+                and not has_post_mutate_verification(history)
+            ):
+                if self._early_exit_nudges >= self.max_early_exit_nudges:
+                    return self._partial_result({"role": "exit", "content": "VerificationIncomplete"})
+                self._early_exit_nudges += 1
+                return self.add_to_context({"role": "user", "content": nudge_for_reason("no_e2e_proof")})
             reason = premature_finish_reason(
                 self._active_task,
                 model_call_response,
-                self.tool_call_history,
+                history,
                 available_tools=self._available_tool_names(),
                 nudge_count=self._early_exit_nudges,
                 max_nudges=self.max_early_exit_nudges,
@@ -563,7 +707,7 @@ class BaseAgent:
                         getattr(self, "adversarial_require_consensus", True)
                     ),
                 )
-            if reason is None:
+            if reason is None and (self.effort_mode is None or (self.spend_budget and self.effort_mode == "normal")):
                 reason = self._keep_going_reason(model_call_response)
         if reason:
             if reason == "keep_going":
@@ -600,7 +744,7 @@ class BaseAgent:
 
     def _should_accept_finish(self, model_call_response: dict) -> bool:
         """Honor real completions; keep pushing shallow/give-up stops."""
-        if model_call_response.get("role") == "exit":
+        if model_call_response.get("role") == "exit" or self.effort_mode in {"quick", "deep"} or (self.effort_mode == "normal" and not self.spend_budget):
             return True
         return is_respectable_finish(
             self._active_task,
@@ -737,8 +881,53 @@ class BaseAgent:
             messages = self.compactor.compact(messages)
             self.cost_usd += self.compactor.cost_usd
 
+        if self.effort_mode is not None:
+            prompt = _GUIDANCE[self.effort_mode]
+            if self.effort_mode == "deep":
+                prompt += f" Current work items: {json.dumps(self.work_progress.snapshot())}."
+            messages = [*messages, {"role": "system", "content": f"Effort: {self.effort_mode}. {prompt}"}]
+            if self._run_deadline is not None:
+                remaining = max(0.0, self._run_deadline - time.monotonic())
+                limit = self.max_time_seconds or 0
+                if remaining <= min(30, limit * 0.25):
+                    messages.append({"role": "system", "content": (
+                        f"{remaining:.1f}s remain. Prioritize verification and record open items; avoid broad exploration."
+                    )})
+            if not os.environ.get("CLU_REASONING_EFFORT"):
+                kwargs["reasoning"] = {"effort": _REASONING[self.effort_mode]}
+
+        display = getattr(self, "terminal_display", None)
+        if display is not None and hasattr(display, "begin_step") and self.effort_mode != "quick":
+            messages = [*messages, {
+                "role": "system",
+                "content": "Before a meaningful batch of tool calls, write one brief user-facing sentence "
+                           "about what the batch is for. No internal reasoning and no claims of success before the tools run. "
+                           "You may omit routine updates. Answer normally when you have no tools to call.",
+            }]
+
+        def pause_retry(delay: float) -> None:
+            event = self.interrupt_event
+            if event is None:
+                time.sleep(delay)
+            elif event.wait(delay):
+                raise InterruptedError("Model retry interrupted")
+
         def _call_model() -> dict:
-            return self.model.call(messages, **kwargs)
+            model_kwargs = dict(kwargs)
+            event = self.interrupt_event
+            if event is not None:
+                try:
+                    parameters = inspect.signature(self.model.call).parameters.values()
+                    accepts_cancel_event = any(
+                        parameter.name == "cancel_event"
+                        or parameter.kind is inspect.Parameter.VAR_KEYWORD
+                        for parameter in parameters
+                    )
+                except (TypeError, ValueError):
+                    accepts_cancel_event = False
+                if accepts_cancel_event:
+                    model_kwargs["cancel_event"] = event
+            return self.model.call(messages, **model_kwargs)
 
         message = call_with_retries(
             _call_model,
@@ -747,6 +936,7 @@ class BaseAgent:
             max_delay_sec=self.model_retry_max_delay_sec,
             is_retryable=is_transient_error,
             on_retry=self._log_model_retry,
+            sleep=pause_retry,
         )
         self.cost_usd += message.get("extra", {}).get("cost_usd", 0.0)
         self.add_to_context(message)
@@ -763,18 +953,40 @@ class BaseAgent:
 
     def tool_schemas(self) -> list[dict]:
         """Return native model tool schemas exposed by configured tools."""
-        return self.tool_registry.schemas()
+        schemas = self.tool_registry.schemas()
+        return [*schemas, self.work_progress.schema] if self.effort_mode == "deep" else schemas
 
     def execute_tool_calls(self, model_call_response: dict) -> list[dict]:
         """Execute tool calls requested by the model and add results to context."""
         results = []
-        for tool_call in model_call_response.get("tool_calls", []):
+        tool_calls = model_call_response.get("tool_calls", [])
+        for index, tool_call in enumerate(tool_calls):
             name = tool_call["name"]
             args = tool_call.get("args", {})
-            try:
-                content = self.tool_registry.call(name, args)
-            except Exception as error:
-                content = self._crash_result(name, args, error)
+            if self.interrupt_event is not None and self.interrupt_event.is_set():
+                # Preserve one output per native call_id so the interrupted
+                # response remains a valid transcript for the next API turn.
+                content = {"ok": False, "interrupted": True, "reason": "User provided new direction"}
+            else:
+                try:
+                    if name == self.work_progress.name and self.effort_mode == "deep":
+                        content = self.work_progress.call(args)
+                    else:
+                        content = self.tool_registry.call(name, args)
+                except InterruptedError:
+                    content = {"ok": False, "interrupted": True, "reason": "User provided new direction"}
+                except Exception as error:
+                    content = self._crash_result(name, args, error)
+            if self.effort_mode in {"normal", "deep"} and isinstance(content, dict):
+                receipt = self.work_progress.receipt_offset + len(self._task_history()) + 1
+                if self.effort_mode == "deep":
+                    content = {**content, "receipt": receipt}
+                if (
+                    self.effort_mode == "deep" and name == "bash"
+                    and tool_outcome(content) == "complete"
+                    and any_mutating_tool([{"name": name, "args": args}])
+                ):
+                    self.work_progress.invalidate(receipt)
             # Child model spend is returned by SubagentTool and counts against
             # the orchestrator's budget, not just the child's local budget.
             if name in ("subagent", "work_item") and isinstance(content, dict):

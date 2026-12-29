@@ -22,6 +22,19 @@ class CodebaseWorkflowPromptTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, BASE_AGENT_SYSTEM_PROMPT)
 
+    def test_delegation_and_tool_loop_are_proportionate_to_task_complexity(self):
+        prompt = BASE_AGENT_SYSTEM_PROMPT
+        for phrase in (
+            "Avoid delegating simple or well-scoped tasks",
+            "do not start subagents or adversarial agents unless the task is complex or broad",
+            "independent parallel work is likely to improve the result",
+            "prioritize concrete progress over process",
+            "a useful artifact, a substantive finding, or a specific evidence-backed blocker",
+            "poll workers only when a meaningful update is due",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prompt)
+
     def test_repository_bug_hunts_use_an_evidence_based_search_and_test_workflow(self):
         expected_guidance = (
             "repository guidance",

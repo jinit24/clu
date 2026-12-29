@@ -7,11 +7,13 @@ is stable in terminals, logs, and copy/paste. Intermediate activity is brief;
 the final answer is visibly separated and printed exactly once per run/turn.
 """
 
+import inspect
 import json
 import os
 import re
 import shutil
 import textwrap
+import unicodedata
 import threading
 import time
 from pathlib import Path
@@ -195,7 +197,7 @@ class TerminalDisplay:
                 self._draw_steer_unlocked(with_hint=False)
 
     def note_steer_queued(self, text: str) -> None:
-        """Confirm a mid-turn steer was queued, then show an empty busy prompt."""
+        """Confirm a steer interrupted the current turn and will be applied next."""
         line = str(text or "").strip()
         self._steer_draft = ""
         self._steer_state = "busy"
@@ -203,7 +205,7 @@ class TerminalDisplay:
         with self._lock:
             self._clear_steer_line_unlocked()
             if self.verbosity != "quiet" and line:
-                queued = f"queued · applies after this step: {_one_line(line, max(20, self._width() - 36))}"
+                queued = f"interrupting · queued next: {_one_line(line, max(20, self._width() - 32))}"
                 self.stream.write(self._encode_stream_text(self._dim(queued)) + "\n")
             self._draw_steer_unlocked(with_hint=False)
 
@@ -256,10 +258,10 @@ class TerminalDisplay:
                     detail["result"] = content
             self._active_detail_id = None
         stdout = content.get("stdout") if isinstance(content, dict) else None
-        if self.verbosity == "quiet" and not (isinstance(content, dict) and (content.get("exit_code") not in (None, 0) or content.get("stderr"))):
+        if self.verbosity == "quiet" and not (isinstance(content, dict) and (content.get("exit_code") not in (None, 0) or content.get("ok") is False)):
             return
         if isinstance(stdout, str) and (stdout.startswith(("diff --git ", "--- ")) or _is_markdown_table(stdout)):
-            rendered = _render_diff(stdout, color=self.color) if stdout.startswith(("diff --git ", "--- ")) else _render_table(stdout)
+            rendered = _render_diff(stdout, color=self.color) if stdout.startswith(("diff --git ", "--- ")) else _render_table(stdout, width=self._width())
             detail_id = self._store_detail(f"Result: {name}", content)
             self._write(self._dim(f"  Result · {name}  [details {detail_id}: /details {detail_id}]"))
             self._write(rendered)
@@ -285,8 +287,10 @@ class TerminalDisplay:
         if isinstance(content, dict):
             if content.get("exit_code") not in (None, 0):
                 summary = f"exit code {content['exit_code']}"
-            elif content.get("stderr"):
-                summary = "stderr: " + _one_line(str(content["stderr"]), 100)
+            elif content.get("timed_out") or content.get("interrupted"):
+                summary = "timed out" if content.get("timed_out") else "interrupted"
+            elif content.get("ok") is False or content.get("isError") is True:
+                summary = _one_line(str(content.get("error") or "failed"), 100)
         size = len(json.dumps(content, ensure_ascii=False, default=str))
         suffix = f" · {summary}" if summary else ""
         if summary and self.verbosity != "quiet":
@@ -441,13 +445,10 @@ class TerminalDisplay:
 
     def _width(self) -> int:
         try:
-            fd = self.stream.fileno()
+            columns = os.get_terminal_size(self.stream.fileno()).columns
         except (AttributeError, OSError, ValueError):
-            fd = None
-        try:
-            return max(1, min(160, shutil.get_terminal_size((100, 24), fd=fd).columns))
-        except Exception:
-            return 100
+            columns = 0
+        return columns or shutil.get_terminal_size((100, 24)).columns or 100
 
     def _money(self) -> str:
         if self.cost_known or self.cost_usd:
@@ -518,6 +519,15 @@ class _DisplayModel:
         kwargs = dict(kwargs)
         kwargs["on_tool_call"] = self._display.on_tool_call
         kwargs["on_status"] = self._display.on_status
+        if hasattr(self._display, "on_step_intent"):
+            try:
+                parameters = inspect.signature(self._model.call).parameters
+            except (TypeError, ValueError):
+                parameters = {}
+            if "on_step_intent" in parameters or any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+            ):
+                kwargs["on_step_intent"] = self._display.on_step_intent
         self._display.on_activity("thinking")
         self._display.on_context(messages)
         return_message = _pulse(self._display, "waiting for model", lambda: self._model.call(messages, **kwargs))
@@ -532,6 +542,16 @@ class _DisplayTool:
         self.name = tool.name
         if hasattr(tool, "schema"):
             self.schema = tool.schema
+
+    @property
+    def interrupt_event(self):
+        # Expose cancellation hooks on wrapped tools (notably BashTool) to the
+        # interactive agent without coupling the agent to this decorator.
+        return self._tool.interrupt_event
+
+    @interrupt_event.setter
+    def interrupt_event(self, event):
+        self._tool.interrupt_event = event
 
     def call(self, args):
         preview = _args_preview(args) if isinstance(args, dict) else ""
@@ -573,7 +593,7 @@ def attach_display(agent, display):
     from clu.agents.subagent import SubagentTool
 
     for tool in list(agent.tools.values()):
-        if isinstance(tool, SubagentTool):
+        if isinstance(tool, SubagentTool) and not hasattr(display, "begin_step"):
             original = tool.agent_factory
 
             def factory(*args, original=original, display=display, **kwargs):
@@ -596,11 +616,11 @@ def render_rich_text(text: str, *, color: bool, width: int = 100) -> str:
         return _render_table(stripped, width=width)
     if "```" not in text:
         graph = _render_graph(text, width)
-        return _render_images(graph if graph is not None else text)
+        return _render_images(graph if graph is not None else _render_table_blocks(text, width))
     output: list[str] = []
     last = 0
     for match in _FENCE.finditer(text):
-        output.append(text[last:match.start()])
+        output.append(_render_table_blocks(text[last:match.start()], width))
         kind, body = match.group(1).lower(), match.group(2).strip("\n")
         if kind == "mermaid":
             graph = _render_graph(body, width)
@@ -612,7 +632,7 @@ def render_rich_text(text: str, *, color: bool, width: int = 100) -> str:
         else:
             output.append(f"Code ({kind}):\n" + "\n".join("    " + line for line in body.splitlines()))
         last = match.end()
-    output.append(text[last:])
+    output.append(_render_table_blocks(text[last:], width))
     return _render_images("".join(output))
 
 
@@ -705,42 +725,101 @@ def _is_unified_diff(text: str) -> bool:
     return has_header and has_hunk
 
 
-def _is_markdown_table(text: str) -> bool:
-    rows = [line.strip() for line in text.splitlines() if line.strip()]
-    if len(rows) < 2 or not all(line.startswith("|") and line.endswith("|") for line in rows):
-        return False
-    return any(_is_table_separator(line) for line in rows)
+def _table_cells(line: str) -> list[str]:
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|") and not line.endswith(r"\|"):
+        line = line[:-1]
+    return [cell.strip().replace(r"\|", "|") for cell in re.split(r"(?<!\\)\|", line)]
 
 
 def _is_table_separator(line: str) -> bool:
-    cells = [cell.strip() for cell in line.strip("|").split("|")]
-    return bool(cells) and all(cell and set(cell) <= set("-:") for cell in cells)
+    return bool(line.strip()) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in _table_cells(line))
+
+
+def _table_start(lines: list[str], index: int) -> bool:
+    if index + 1 >= len(lines) or "|" not in lines[index] or "|" not in lines[index + 1]:
+        return False
+    return _is_table_separator(lines[index + 1]) and len(_table_cells(lines[index])) == len(_table_cells(lines[index + 1]))
+
+
+def _is_markdown_table(text: str) -> bool:
+    rows = text.strip().splitlines()
+    return _table_start(rows, 0) and all("|" in row for row in rows)
+
+
+def _render_table_blocks(text: str, width: int) -> str:
+    lines = text.split("\n")
+    result = []
+    index = 0
+    while index < len(lines):
+        if not _table_start(lines, index):
+            result.append(lines[index])
+            index += 1
+            continue
+        end = index + 2
+        columns = len(_table_cells(lines[index]))
+        while end < len(lines) and "|" in lines[end] and len(_table_cells(lines[end])) == columns:
+            end += 1
+        result.append(_render_table("\n".join(lines[index:end]), width))
+        index = end
+    return "\n".join(result)
+
+
+def _cell_width(text: str) -> int:
+    return sum(
+        0 if unicodedata.category(char) in {"Mn", "Me", "Cf"}
+        else 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+        for char in text
+    )
+
+
+def _wrap_cells(text: str, width: int) -> list[str]:
+    lines = []
+    line = ""
+    for word in text.split():
+        if line and _cell_width(line + " " + word) > width:
+            lines.append(line)
+            line = ""
+        if line:
+            line += " "
+        for char in word:
+            if line and _cell_width(line + char) > width:
+                lines.append(line)
+                line = ""
+            line += char
+    return [*lines, line] if line or not lines else lines
 
 
 def _render_table(text: str, width: int = 100) -> str:
-    rows = []
-    for line in text.splitlines():
-        if not line.strip() or _is_table_separator(line.strip()):
-            continue
-        rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+    rows = [_table_cells(line) for line in text.splitlines() if line.strip() and not _is_table_separator(line)]
     if not rows:
         return text
     columns = max(map(len, rows))
     rows = [row + [""] * (columns - len(row)) for row in rows]
-    widths = [max(len(row[index]) for row in rows) for index in range(columns)]
-    if sum(widths) + 2 * (columns - 1) <= width:
-        return "\n".join("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)).rstrip() for row in rows)
-    cell_width = (width - 3 * (columns - 1)) // columns
-    if cell_width < 4:
-        headers = rows[0]
-        rendered = []
-        for row_number, row in enumerate(rows[1:], 1):
-            rendered.append(f"Record {row_number}")
-            for header, value in zip(headers, row):
-                label = _truncate(header or "Field", max(1, width // 3))
-                rendered.append(_truncate(f"  {label}: {value}", width))
-        return "\n".join(rendered)
-    return "\n".join(" | ".join(_truncate(cell, cell_width) for cell in row) for row in rows)
+    widths = [max(max(_cell_width(row[index]) for row in rows), 1) for index in range(columns)]
+    available = width - 2 * (columns - 1)
+    if available < columns * 4 and sum(widths) > available:
+        lines = []
+        for index, row in enumerate(rows[1:], 1):
+            lines.extend(_wrap_cells(f"Record {index}", width))
+            for header, value in zip(rows[0], row):
+                lines.extend("  " + line for line in _wrap_cells(f"{header}: {value}", max(2, width - 2)))
+        return "\n".join(lines)
+    while sum(widths) > available:
+        widest = max(range(columns), key=widths.__getitem__)
+        widths[widest] -= 1
+    output = []
+    for row in rows:
+        cells = [_wrap_cells(cell, widths[index]) for index, cell in enumerate(row)]
+        for row_index in range(max(map(len, cells))):
+            parts = []
+            for index, column in enumerate(cells):
+                value = column[row_index] if row_index < len(column) else ""
+                parts.append(value + " " * max(0, widths[index] - _cell_width(value)))
+            output.append("  ".join(parts).rstrip())
+    return "\n".join(output)
 
 
 def _truncate(text: str, limit: int) -> str:

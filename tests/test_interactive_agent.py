@@ -1,3 +1,4 @@
+import threading
 import unittest
 
 from clu.agents.base_agent import BaseAgent
@@ -35,6 +36,50 @@ class ScriptedSteer:
 
 
 class InteractiveAgentTest(unittest.TestCase):
+    def test_interrupt_returns_to_steer_and_runs_follow_up(self):
+        from clu.agents.interactive import InteractiveAgent
+
+        source = ScriptedSteer(["continue", "/exit"])
+        source.interrupt_event = threading.Event()
+        started = threading.Event()
+
+        class InterruptibleModel:
+            def __init__(self):
+                self.seen_messages = []
+                self.calls = 0
+
+            def call(self, messages, **kwargs):
+                self.seen_messages.append(list(messages))
+                self.calls += 1
+                if self.calls == 1:
+                    started.set()
+                    cancel_event = kwargs["cancel_event"]
+                    if not cancel_event.wait(timeout=1):
+                        raise AssertionError("test did not deliver Escape")
+                    raise InterruptedError("cancelled")
+                return {"role": "assistant", "content": "continued"}
+
+        model = InterruptibleModel()
+        agent = InteractiveAgent(model=model, tools=[], max_keep_going_nudges=0)
+        results = []
+        result_holder = []
+
+        worker = threading.Thread(
+            target=lambda: result_holder.append(
+                agent.run("start", source=source, on_result=results.append)
+            )
+        )
+        worker.start()
+        self.assertTrue(started.wait(timeout=1), "agent did not start its first model call")
+        source.interrupt_event.set()
+        worker.join(timeout=2)
+
+        self.assertFalse(worker.is_alive(), "agent failed to resume after Escape")
+        self.assertEqual(model.calls, 2)
+        self.assertEqual(result_holder[0]["content"], "continued")
+        self.assertIn("Interrupted by user.", [r.get("content") for r in results])
+        self.assertEqual(_user_text(model.seen_messages[1]), ["start", "continue"])
+
     def test_continues_the_same_context_after_a_final_answer(self):
         from clu.agents.interactive import InteractiveAgent
 

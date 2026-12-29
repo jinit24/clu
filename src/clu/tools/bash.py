@@ -416,10 +416,10 @@ def _looks_mutating(command: str) -> bool:
     import re
 
     patterns = (
-        r"(?:^|[;&|\s])(?:touch|mkdir|rmdir|rm|mv|cp|install|tee|truncate|dd|chmod|chown|sed\s+-i)(?:\s|$)",
+        r"(?:^|[;&|\s])(?:touch|mkdir|rmdir|rm|mv|cp|install|tee|truncate|dd|chmod|chown|apply_patch|sed\s+-i)(?:\s|$)",
         r"(?:^|[;&|\s])(?:git\s+(?:checkout|reset|clean|apply|commit|add|switch|restore))\b",
         r">\s*[^&|]",
-        r"\bpython(?:3)?\s+-c\b.*(?:open\(|write\()",
+        r"(?s)\bpython(?:3)?\s+(?:-c\b|-\s*<<).*?(?:open\(|\.write(?:_text|_bytes)?\()",
         r"\b(?:cat|printf|echo)\b.*>\s*",
     )
     return any(re.search(pattern, command) for pattern in patterns)
