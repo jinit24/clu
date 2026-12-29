@@ -20,6 +20,21 @@ class TaskPolicyTests(unittest.TestCase):
         self.assertTrue(is_open_ended_task(task))
         self.assertTrue(needs_in_repo_research(task))
 
+    def test_broad_hunt_finish_is_judged_on_validation_not_a_heading(self):
+        task = "Find as many bugs as you can and fix them."
+        history = [
+            {"name": "bash", "args": {"command": "sed -i s/strip/keep/ src/parser.py"}},
+            {"name": "bash", "args": {"command": "pytest -q"}, "content": {"exit_code": 0}},
+        ]
+
+        for content in ("Tests passed.", "## Contract register\n\nTests passed."):
+            with self.subTest(content=content):
+                reason = premature_finish_reason(
+                    task, {"role": "assistant", "content": content}, history,
+                    nudge_count=0, max_nudges=6,
+                )
+                self.assertEqual(reason, "tests_only_exit")
+
     def test_narrow_file_line_fix_is_not_open_ended(self):
         task = "Only fix the off-by-one in src/parser.py:42"
         self.assertFalse(is_open_ended_task(task))

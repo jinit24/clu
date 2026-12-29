@@ -32,7 +32,6 @@ from clu.agents.stuck_policy import (
     stuck_pattern_reason,
 )
 from clu.agents.task_policy import (
-    code_edit_before_register_reason,
     is_respectable_finish,
     missing_pair_consensus_reason,
     nudge_for_reason,
@@ -402,27 +401,6 @@ class BaseAgent:
 
     def _process_model_response(self, model_call_response: dict) -> dict | list[dict]:
         if model_call_response.get("tool_calls"):
-            block = code_edit_before_register_reason(
-                self._active_task,
-                model_call_response.get("tool_calls", []),
-                self.context.messages(),
-                tool_call_history=self.tool_call_history,
-                nudge_count=self._early_exit_nudges,
-                max_nudges=self.max_early_exit_nudges,
-            )
-            if block:
-                self._early_exit_nudges += 1
-                nudge_text = nudge_for_reason(block, available_tools=self._available_tool_names())
-                blocked = self._record_blocked_tool_calls(
-                    model_call_response.get("tool_calls", []),
-                    nudge_text,
-                )
-                nudge = {"role": "user", "content": nudge_text}
-                self.add_to_context(nudge)
-                self.logger.info(
-                    "Blocked source edit (%s)", block
-                )
-                return [*blocked, nudge]
             stuck_block = proposed_action_while_stuck_reason(
                 model_call_response.get("tool_calls", []),
                 self.tool_call_history,
@@ -563,7 +541,6 @@ class BaseAgent:
                 self._active_task,
                 model_call_response,
                 self.tool_call_history,
-                messages=self.context.messages(),
                 available_tools=self._available_tool_names(),
                 nudge_count=self._early_exit_nudges,
                 max_nudges=self.max_early_exit_nudges,

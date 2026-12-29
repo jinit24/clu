@@ -8,6 +8,7 @@ from clu.agents.base_agent import BaseAgent
 from clu.context.budget import estimate_tokens
 from clu.context import InMemoryContext
 from clu.context.compactor import ContextCompactor
+from clu.tools import BashTool
 
 
 class FakeModel:
@@ -53,6 +54,34 @@ class CrashingTool:
 
 
 class BaseAgentTest(unittest.TestCase):
+    def test_broad_hunt_can_apply_a_reproduced_fix_without_a_heading(self):
+        def bash(command):
+            return {
+                "role": "assistant",
+                "tool_calls": [{"name": "bash", "args": {"command": command}}],
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "src" / "parser.py"
+            source.parent.mkdir()
+            source.write_text(
+                '"""Return the input without removing whitespace."""\n'
+                'def parse(value): return value.strip()\n'
+            )
+            model = FakeModel([
+                bash("cat src/parser.py"),
+                bash("""PYTHONPATH=src python3 -c 'from parser import parse; assert parse(" x ") == " x "'"""),
+                bash("sed 's/return value.strip()/return value/' src/parser.py > parser.tmp && mv parser.tmp src/parser.py"),
+            ])
+            agent = BaseAgent(model=model, tools=[BashTool(cwd=directory)])
+            agent.max_loop_count = 3
+
+            agent.run("Find as many bugs as you can and fix them.")
+
+            self.assertEqual(agent.tool_call_history[1]["content"]["exit_code"], 1)
+            self.assertEqual(agent.tool_call_history[2]["content"]["exit_code"], 0)
+            self.assertIn("return value\n", source.read_text())
+
     def test_run_initializes_context_with_task_content(self):
         model = FakeModel([{"role": "assistant", "content": "done"}])
         agent = BaseAgent(model=model, tools=[], max_keep_going_nudges=0)

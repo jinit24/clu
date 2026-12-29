@@ -106,10 +106,6 @@ _FILE_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _LINE_REF_RE = re.compile(r":\d{1,5}\b")
-_CONTRACT_REGISTER_HEADING = re.compile(
-    r"(?:^|\n)#+\s*contract\s+register\b",
-    re.IGNORECASE | re.MULTILINE,
-)
 
 # Soft floor: open-ended work that stops after a handful of tool calls is early.
 _MIN_OPEN_ENDED_TOOL_CALLS = 8
@@ -239,29 +235,6 @@ _SIMPLE_QA_RE = re.compile(
     re.IGNORECASE,
 )
 
-CONTRACT_REGISTER_NUDGE = (
-    "Before finishing this broad hunt, keep a concise working register of the "
-    "strongest expected-versus-observed candidates. For each, record the expected "
-    "behavior and its source/strength, the actual behavior and evidence, and whether "
-    "a mismatch is supported, uncertain, or ruled out. Do not create a graph or "
-    "treat the register as a completion gate; continue searching other relevant "
-    "areas and report coverage limits."
-)
-
-EDIT_BEFORE_REGISTER_NUDGE = (
-    "Before editing production code, state the concrete expected-versus-observed "
-    "mismatch and its evidence. Rank expected-behavior sources: public docs and "
-    "public docstrings/types are strong; nearby comments are medium; names and "
-    "signatures are weak; caller assumptions are inferred and uncertain, so probe "
-    "them before treating them as a bug. Inspect source evidence and contracts "
-    "yourself, then validate candidates with evidence fitted to L1/L2/L3. Keyword "
-    "cues are not findings or proof of completeness. For undocumented edges, try systematic "
-    "input/environment variations (empty, None, repeated use, paths, streams, "
-    "platforms). A graph is optional; this is not a requirement to register every "
-    "claim before making a supported fix."
-)
-
-
 TESTS_ONLY_EXIT_NUDGE = (
     "Your completion still leans on test pass counts or suite green. State which "
     "expected-versus-observed behaviors you checked, how strong their expected "
@@ -287,8 +260,8 @@ def is_open_ended_task(task: str) -> bool:
     return True
 
 
-def requires_contract_register(task: str) -> bool:
-    """True when the harness should require a contract register before edits/finish."""
+def is_contract_hunt(task: str) -> bool:
+    """True when the task asks for repository contract discovery."""
     text = (task or "").lower()
     if is_open_ended_task(task):
         return True
@@ -297,9 +270,7 @@ def requires_contract_register(task: str) -> bool:
 
 def needs_in_repo_research(task: str) -> bool:
     """True for vague/unfamiliar code work that should not finish with zero tools."""
-    if is_open_ended_task(task):
-        return True
-    if requires_contract_register(task):
+    if is_contract_hunt(task):
         return True
     text = (task or "").lower()
     if not text.strip():
@@ -313,21 +284,6 @@ def needs_in_repo_research(task: str) -> bool:
     if has_file and len(text) < 500:
         return False
     return True
-
-
-def _assistant_texts(messages: list[dict] | None) -> list[str]:
-    if not messages:
-        return []
-    return [
-        str(message.get("content") or "")
-        for message in messages
-        if message.get("role") == "assistant"
-    ]
-
-
-def contract_register_present(messages: list[dict] | None, *, task: str = "") -> bool:
-    """True when working comparison notes were published; no graph/schema required."""
-    return any(_CONTRACT_REGISTER_HEADING.search(text) for text in _assistant_texts(messages))
 
 
 def tests_only_completion_claim(text: str) -> bool:
@@ -348,7 +304,6 @@ def tests_only_completion_claim(text: str) -> bool:
         return False
     contract_signals = (
         "expected behavior",
-        "contract register",
         "contract coverage",
         "docstring",
         "documented",
@@ -377,38 +332,12 @@ def production_paths_touched(tool_call_history: list | None) -> set[str]:
     return paths
 
 
-def contract_context_ready(messages: list[dict] | None, *, task: str = "") -> bool:
-    """True when a useful, evidence-linked working register has been published."""
-    return contract_register_present(messages, task=task)
-
-
 def _message_text(message: dict) -> str:
     parts = [str(message.get("content") or "")]
     evidence = message.get("evidence")
     if evidence:
         parts.append(str(evidence))
     return "\n".join(parts)
-
-
-def code_edit_before_register_reason(
-    task: str,
-    tool_calls: list[dict],
-    messages: list[dict] | None,
-    *,
-    tool_call_history: list | None = None,
-    nudge_count: int,
-    max_nudges: int,
-) -> str | None:
-    """Block production edits until a working evidence register exists."""
-    if nudge_count >= max_nudges:
-        return None
-    if not requires_contract_register(task):
-        return None
-    if not production_paths_touched(tool_calls):
-        return None
-    if not contract_context_ready(messages, task=task):
-        return "edit_before_register"
-    return None
 
 
 def looks_like_capability_denial(text: str) -> bool:
@@ -591,7 +520,6 @@ def premature_finish_reason(
     message: dict,
     tool_call_history: list,
     *,
-    messages: list[dict] | None = None,
     available_tools: list[str] | None = None,
     nudge_count: int,
     max_nudges: int,
@@ -635,15 +563,12 @@ def premature_finish_reason(
 
     open_ended = is_open_ended_task(task)
     research = needs_in_repo_research(task)
-    contract_hunt = requires_contract_register(task)
+    contract_hunt = is_contract_hunt(task)
     if not open_ended and not research and not contract_hunt:
         return None
 
     if tools_used == 0 and research:
         return "no_research"
-
-    if contract_hunt and not contract_context_ready(messages, task=task):
-        return "no_contract_register"
 
     if contract_hunt and tests_only_completion_claim(text):
         return "tests_only_exit"
@@ -732,10 +657,6 @@ def nudge_for_reason(reason: str, *, available_tools: list[str] | None = None) -
         return NO_PROGRESS_NUDGE
     if reason == "no_research":
         return NO_RESEARCH_NUDGE
-    if reason == "no_contract_register":
-        return CONTRACT_REGISTER_NUDGE
-    if reason == "edit_before_register":
-        return EDIT_BEFORE_REGISTER_NUDGE
     if reason == "tests_only_exit":
         return TESTS_ONLY_EXIT_NUDGE
     if reason == "capability_denial":
