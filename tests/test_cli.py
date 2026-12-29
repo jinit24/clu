@@ -125,7 +125,8 @@ class CliTest(unittest.TestCase):
             self.assertNotIn("Session: resume-needle-", resumed.stderr)
             self.assertEqual(len(list((Path(directory) / ".clu" / "sessions").glob("*.jsonl"))), 1)
             self.assertIn("resume needle", session_file.read_text())
-            self.assertNotEqual(session_file.read_text(), before)
+            self.assertEqual(session_file.read_text(), before)
+            self.assertIn("Resumed request", resumed.stdout)
 
     def test_resume_latest_uses_existing_session_with_default_interactive(self):
         from tempfile import TemporaryDirectory
@@ -148,7 +149,8 @@ class CliTest(unittest.TestCase):
             )
             self.assertEqual(resumed.returncode, 0, resumed.stderr)
             self.assertEqual(len(list((Path(directory) / ".clu" / "sessions").glob("*.jsonl"))), 1)
-            self.assertNotEqual(session_file.read_text(), before)
+            self.assertEqual(session_file.read_text(), before)
+            self.assertIn("Resumed request", resumed.stdout)
 
     def test_interactive_demo_answers_then_stops_on_eof(self):
         result = subprocess.run(
@@ -175,8 +177,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertIn("Demo response", payload["result"]["content"])
-        # Default keep-going nudges once after a tool-free demo answer.
-        self.assertEqual(payload["loops"], 2)
+        # Auto chooses Quick for a greeting and accepts a complete tool-free reply.
+        self.assertEqual(payload["loops"], 1)
 
 
 if __name__ == "__main__":

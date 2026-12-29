@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from clu.tools.bash import _looks_mutating
+from clu.tools.bash import _looks_mutating, _shell_segments
 
 # Signals that the user wants broad discovery / sustained repair, not one edit.
 _OPEN_ENDED_PATTERNS = (
@@ -502,34 +502,34 @@ def _is_verification_success(entry: dict) -> bool:
     name = entry.get("name") or entry.get("tool")
     if name != "bash":
         return False
-    if _exit_code(entry) not in (None, 0):
+    content = entry.get("content") or {}
+    if (
+        _exit_code(entry) != 0 or content.get("ok") is False
+        or content.get("timed_out") or content.get("interrupted")
+    ):
         return False
     command = _bash_command(entry).lower()
-    if not command.strip():
+    segments = _shell_segments(command)
+    if not segments or "||" in command:
         return False
-    if _looks_mutating(command):
-        # Mutating commands are not verification.
+    # A check as the very last command can also verify edits earlier in the
+    # same call. A pipe, fallback or later command could mask its exit status.
+    final = segments[-1]
+    if re.search(r"[|&]", final) or _looks_mutating(final):
         return False
-    verify_markers = (
-        "pytest",
-        "python -m pytest",
-        "cargo test",
-        "go test",
-        "npm test",
-        "mvn test",
-        "make test",
-        "make check",
-        "ctest",
-        "curl ",
-        "wget ",
-        "systemctl is-active",
-        "systemctl status",
-    )
-    if any(marker in command for marker in verify_markers):
-        return True
-    if re.search(r"\b(test|verify|healthcheck|smoke)\b", command):
-        return True
-    return False
+    if re.match(r"^(?:[\w./-]+/)?curl\b", final) and not re.search(
+        r"(?:^|\s)(?:--fail(?:-with-body)?\b|-[a-z]*f[a-z]*(?=\s|$))", final
+    ):
+        return False
+    if re.fullmatch(r"(?:test|\[)\s+[\d\s=!<>-]+\s*\]?", final):
+        return False
+    return bool(re.match(
+        r"^(?:(?:[\w./-]+/)?(?:pytest|ctest|curl|wget)\b|"
+        r"(?:[\w./-]+/)?python(?:[\d.]+)?\s+-m\s+(?:pytest|unittest|compileall)\b|"
+        r"(?:cargo|go|npm|pnpm|yarn|mvn)\s+test\b|make\s+(?:test|check)\b|"
+        r"systemctl\s+(?:is-active|status)\b|(?:test|verify|healthcheck|smoke)\b|\[\s)",
+        final,
+    ))
 
 
 def has_post_mutate_verification(tool_call_history: list | None) -> bool:
@@ -544,7 +544,7 @@ def has_post_mutate_verification(tool_call_history: list | None) -> bool:
             last_mutate = idx
     if last_mutate < 0:
         return False
-    return any(_is_verification_success(entry) for entry in history[last_mutate + 1 :])
+    return any(_is_verification_success(entry) for entry in history[last_mutate:])
 
 
 def looks_like_verified_completion(text: str) -> bool:

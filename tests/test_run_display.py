@@ -76,6 +76,20 @@ class RunDisplayDefaultTest(unittest.TestCase):
             self.assertEqual(main(["task", "--no-interactive", "--display", "plain"]), 0)
         self.assertIn('"content": "closed"', output.getvalue())
 
+    def test_interactive_failure_is_printed_after_an_earlier_answer(self):
+        from clu.run.timeline import TimelineDisplay
+
+        display = TimelineDisplay(StringIO())
+        display.on_turn_result({"role": "assistant", "content": "First result."})
+        args = ["initial task", "--interactive"]
+        payload = {"turns_shown": True, "result": {"role": "exit", "content": "VerificationIncomplete"}}
+        with patch("clu.run.__main__.build_display", return_value=display), \
+             patch("clu.run.__main__.run_task_command", return_value=payload):
+            main(args)
+        output = display.stream.getvalue()
+        self.assertIn("First result.", output)
+        self.assertEqual(output.count("VerificationIncomplete"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

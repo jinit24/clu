@@ -497,10 +497,10 @@ class TerminalDisplayTest(unittest.TestCase):
         self.assertIn("chart.png [image reference; not previewed in this terminal]", text)
         self.assertNotIn("\x1b", text)
 
-    def test_narrow_table_stays_within_width_and_truncates(self):
+    def test_narrow_table_stays_within_width_and_wraps(self):
         from clu.run.display import render_rich_text
         text = render_rich_text("| First | Second |\n| --- | --- |\n| a-very-long-value | another-very-long-value |", color=False, width=24)
-        self.assertIn("…", text)
+        self.assertIn("value", text)
         self.assertTrue(all(len(line) <= 24 for line in text.splitlines()))
 
 
@@ -532,7 +532,7 @@ class TerminalUXRegressionTest(unittest.TestCase):
     def test_narrow_table_is_bounded(self):
         text = render_rich_text("| First | Second |\n| --- | --- |\n| long-value-one | long-value-two |", color=False, width=24)
         self.assertTrue(all(len(line) <= 24 for line in text.splitlines()))
-        self.assertIn("…", text)
+        self.assertIn("two", text)
 
     def test_interactive_turn_does_not_use_final_run_heading(self):
         stream = io.StringIO()
