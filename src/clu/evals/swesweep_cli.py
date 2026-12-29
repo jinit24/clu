@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 
+from clu.agents.budget import parse_duration_seconds
 from clu.evals.swesweep import (
     DEFAULT_CHECKOUT_ROOT,
     DEFAULT_SWESWEEP_ROOT,
@@ -39,6 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
     gen_p.add_argument("--model-provider", choices=["openai", "demo"], default="openai")
     gen_p.add_argument("--model", default="gpt-5.6-luna")
     gen_p.add_argument("--max-loops", type=int, default=200)
+    gen_p.add_argument("--max-time", type=parse_duration_seconds,
+                       help="Wall-clock limit (seconds, or 30s/5m/1h)")
+    gen_p.add_argument("--subagent-max-loops", type=int,
+                       help="Override the initial model turn cap for each subagent")
     gen_p.add_argument("--max-cost", type=float, default=10.0)
     gen_p.add_argument("--work-items", action="store_true",
                        help="Require work item acceptance before exporting model.patch")
@@ -96,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
             model_provider=args.model_provider,
             model=args.model,
             max_loops=args.max_loops,
+            max_time_seconds=args.max_time,
+            subagent_max_loops=args.subagent_max_loops,
             max_cost=args.max_cost,
             api_key_env_var=args.api_key_env_var,
             enable_subagents=args.enable_subagents,

@@ -5,6 +5,28 @@ from clu.agents.base_agent import BaseAgent
 from clu.agents.subagent import SubagentTool
 from clu.tools.bash import BashTool
 from clu.prompts.subagent import SUBAGENT_SYSTEM_PROMPT
+from clu.run.factory import build_agent
+
+
+class SubagentBudgetTests(unittest.TestCase):
+    def test_explicit_worker_budget_overrides_short_default(self):
+        for requested, expected in ((None, 5), (24, 24)):
+            with self.subTest(requested=requested):
+                parent = build_agent(
+                    model_provider="demo", model="demo", cwd=None,
+                    max_cost=1.0, max_loops=40, schedule_root=None,
+                    enable_web=False, subagent_max_loops=requested,
+                )
+                child = parent.tool_registry.get("subagent").agent_factory()
+                self.assertEqual(parent.max_loop_count, 40)
+                self.assertEqual(child.max_loop_count, expected)
+
+    def test_worker_budget_must_be_positive(self):
+        with self.assertRaisesRegex(ValueError, "subagent_max_loops must be positive"):
+            build_agent(
+                model_provider="demo", model="demo", cwd=None,
+                max_cost=1.0, max_loops=40, subagent_max_loops=0,
+            )
 
 
 class SubagentToolTests(unittest.TestCase):

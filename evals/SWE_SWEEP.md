@@ -37,8 +37,8 @@ PYTHONPATH=src python3 -m clu.evals.swesweep_cli list --smoke
 # generate a patch on the host (fairplay: web disabled)
 PYTHONPATH=src python3 -m clu.evals.swesweep_cli generate swe-sweep__click \
   --run-dir evals/runs/swe-sweep/click \
-  --model-provider openai --model gpt-5.6-luna \
-  --max-loops 80 --max-cost 5.0
+  --model-provider openai --model gpt-6.2-sol \
+  --max-loops 80 --max-time 15m --max-cost 5.0 --subagent-max-loops 24
 
 # score with official Harbor verifier (Docker required)
 PYTHONPATH=src python3 -m clu.evals.swesweep_cli score swe-sweep__click \
@@ -54,6 +54,10 @@ PYTHONPATH=src python3 -m clu.evals.swesweep_cli score swe-sweep__click \
 | `evals/swe-sweep/` | Hard discovery benchmark (official tasks) |
 
 Do **not** tune prompts on a single SWE-sweep repo until you hold out others.
+
+`--max-loops` bounds the parent agent. Use `--subagent-max-loops` when workers
+need time to reproduce and validate findings. The flag overrides their initial
+turn cap without changing their cost limits or follow-up caps.
 
 For an opt-in run, add `--work-items` to `generate` and use a fresh
 `--run-dir`. Incomplete runs write `draft.patch` instead of `model.patch`

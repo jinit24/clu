@@ -177,6 +177,8 @@ def generate_patch(
     api_key_env_var: str = "OPENAI_API_KEY",
     enable_subagents: bool = True,
     enable_work_items: bool = False,
+    max_time_seconds: float | None = None,
+    subagent_max_loops: int | None = None,
 ) -> dict:
     """Run Clu on one SWE-sweep task checkout and write model.patch + meta.json.
 
@@ -206,6 +208,8 @@ def generate_patch(
         cwd=str(repo),
         max_cost=max_cost,
         max_loops=max_loops,
+        max_time_seconds=max_time_seconds,
+        subagent_max_loops=subagent_max_loops,
         api_key_env_var=api_key_env_var,
         schedule_root=None,
         enable_subagents=enable_subagents,

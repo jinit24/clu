@@ -23,6 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", default=None)
     parser.add_argument("--mcp-config", default=None, help="JSON MCP stdio server config (or set CLU_MCP_CONFIG); servers execute with your OS permissions")
     parser.add_argument("--max-loops", type=int, default=5)
+    parser.add_argument("--subagent-max-loops", type=int,
+                        help="Override the initial model turn cap for each subagent")
     parser.add_argument("--work-items", action="store_true",
                         help="Track and require acceptance of work items (one-shot only)")
     parser.add_argument("--max-cost", type=float, default=None, help="Stop after this USD spend (unlimited by default)")
@@ -183,6 +185,7 @@ def run_task_command(args, display) -> dict:
         mcp_config=args.mcp_config or os.environ.get("CLU_MCP_CONFIG"),
         max_cost=args.max_cost,
         max_loops=args.max_loops,
+        subagent_max_loops=args.subagent_max_loops,
         max_time_seconds=max_time_seconds,
         spend_budget=bool(args.spend_budget),
         adversarial_pairs=bool(args.adversarial_pairs),

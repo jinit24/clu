@@ -122,7 +122,10 @@ def build_agent(
     spend_budget: bool = False,
     adversarial_pairs: bool = False,
     enable_work_items: bool = False,
+    subagent_max_loops: int | None = None,
 ) -> BaseAgent:
+    if subagent_max_loops is not None and subagent_max_loops < 1:
+        raise ValueError("subagent_max_loops must be positive")
     session_path = _session_path
     if session_path is None and context is not None:
         found = getattr(context, "path", None)
@@ -198,6 +201,9 @@ def build_agent(
             else:
                 worker_loops = min(max_loops, 5)
                 worker_cost = None if max_cost is None else max_cost * 0.25
+
+            if subagent_max_loops is not None:
+                worker_loops = subagent_max_loops
 
             worker_shell_factory = shell_tool_factory
             if shell_tool_factory is not None and skeptic_read_only:
