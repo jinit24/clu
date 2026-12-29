@@ -152,6 +152,7 @@ class BaseAgent:
         self._goal_fade_last_loop = 0
         self._begin_budget_clock()
         time_warning_sent = False
+        cost_warning_sent = False
         result: dict | list[dict] = {}
         try:
             self.add_to_context(
@@ -175,6 +176,8 @@ class BaseAgent:
                     break
                 if not time_warning_sent:
                     time_warning_sent = self._warn_if_time_is_short()
+                if not cost_warning_sent:
+                    cost_warning_sent = self._warn_if_cost_is_short()
                 result = self.step()
                 budget_exit = self._budget_exit()
                 if budget_exit is not None:
@@ -627,6 +630,21 @@ class BaseAgent:
             "role": "system",
             "content": (
                 f"Time budget is nearly exhausted ({max(1, round(remaining))} seconds left). "
+                "Prioritize checking the work already done and report any unresolved items."
+            ),
+        })
+        return True
+
+    def _warn_if_cost_is_short(self) -> bool:
+        if self.max_cost_usd is None:
+            return False
+        if not 0.8 * self.max_cost_usd <= self.cost_usd < self.max_cost_usd:
+            return False
+        remaining = self.max_cost_usd - self.cost_usd
+        self.add_to_context({
+            "role": "system",
+            "content": (
+                f"Cost budget is nearly exhausted (about ${remaining:.3g} left). "
                 "Prioritize checking the work already done and report any unresolved items."
             ),
         })

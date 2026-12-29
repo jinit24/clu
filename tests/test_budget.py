@@ -37,6 +37,25 @@ class BudgetHelpersTest(unittest.TestCase):
 
 
 class SpendBudgetTest(unittest.TestCase):
+    def test_cost_limited_run_warns_once_before_exiting(self):
+        agent = BaseAgent(model=FakeModel(cost=0), tools=[], max_cost=1.0)
+        estimates = iter((0.55, 0.84, 0.93, 1.01))
+        observed = []
+
+        def step():
+            observed.append(sum(
+                "Cost budget is nearly exhausted" in message["content"]
+                for message in agent.context.messages()
+            ))
+            agent.cost_usd = next(estimates)
+            return []
+
+        agent.step = step
+        result = agent.run("Validate the changes")
+
+        self.assertEqual(result["content"], "CostLimitExceeded")
+        self.assertEqual(observed, [0, 0, 1, 1])
+
     def test_timed_run_warns_once_before_the_deadline(self):
         clock = 0
         observed = []
