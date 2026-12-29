@@ -145,6 +145,38 @@ class TerminalBenchAgentFactoryTest(unittest.TestCase):
 
 
 class HarborWorkdirTest(unittest.TestCase):
+    def test_sealing_shell_lets_an_active_worker_finish_and_rejects_later_commands(self):
+        async def check():
+            started = asyncio.Event()
+            release = asyncio.Event()
+            calls = []
+
+            async def execute(command, **kwargs):
+                calls.append(command)
+                started.set()
+                await release.wait()
+                return _FakeExecResult()
+
+            shell_type = build_harbor_shell(
+                SimpleNamespace(exec=execute), asyncio.get_running_loop(), workdir="/repo"
+            )
+            worker, parent = shell_type(), shell_type()
+            active = asyncio.create_task(asyncio.to_thread(worker.call, {"command": "active"}))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                sealing = asyncio.create_task(shell_type.seal())
+                await asyncio.sleep(0)
+                self.assertFalse(sealing.done())
+            finally:
+                release.set()
+                await asyncio.wait_for(active, timeout=2)
+            await asyncio.wait_for(sealing, timeout=2)
+            late = await asyncio.to_thread(parent.call, {"command": "late"})
+            self.assertEqual(late["exit_code"], 1)
+            self.assertEqual(calls, ["active"])
+
+        asyncio.run(check())
+
     def test_is_chdir_failure_detects_oci_message(self):
         result = _FakeExecResult(
             return_code=127,

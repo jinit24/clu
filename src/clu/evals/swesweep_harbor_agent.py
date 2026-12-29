@@ -31,7 +31,7 @@ class CluSweSweepAgent(CluTerminalBenchAgent):
         return "clu-swe-sweep"
 
     def version(self) -> str:
-        return "0.1"
+        return "0.2"
 
     async def run(self, instruction, environment, context) -> None:
         checkout = await environment.exec("git rev-parse --show-toplevel", timeout_sec=20)
@@ -64,4 +64,5 @@ class CluSweSweepAgent(CluTerminalBenchAgent):
             try:
                 result = await asyncio.to_thread(agent.run, instruction + "\n\n" + AUDIT_GUIDANCE)
             finally:
+                await shell_factory.seal()
                 self._record_run_metadata(context, agent, result, model_name=MODEL)

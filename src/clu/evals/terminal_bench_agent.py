@@ -75,9 +75,21 @@ def build_harbor_shell(
     from clu.tools.bash import BashTool, _looks_mutating
 
     shared_lock = threading.RLock()
+    sealed = threading.Event()
+
+    def drain():
+        with shared_lock:
+            pass
 
     class HarborShell:
         name = "bash"
+
+        @staticmethod
+        async def seal() -> None:
+            """Reject later commands and wait for an in-flight command to return."""
+            sealed.set()
+            # An active call uses this event loop to reach Harbor.
+            await asyncio.to_thread(drain)
 
         def __init__(self, read_only: bool = False):
             # Schema cwd is documentation only; actual exec uses ``self._workdir``.
@@ -107,6 +119,15 @@ def build_harbor_shell(
                 }
             try:
                 with self._lock:
+                    if sealed.is_set():
+                        return {
+                            "command": command,
+                            "exit_code": 1,
+                            "stdout": "",
+                            "stderr": "The trial shell closed for patch collection.",
+                            "timed_out": False,
+                            "truncated": False,
+                        }
                     result = self._exec(command, self._workdir)
                     if is_chdir_failure(result):
                         # Task images are not always rooted at /app; fall back once.
