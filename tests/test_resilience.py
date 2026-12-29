@@ -60,6 +60,22 @@ class ResilienceTest(unittest.TestCase):
             call_with_retries(permanent, max_attempts=5)
         self.assertEqual(calls["n"], 1)
 
+    def test_spend_limit_does_not_use_retry_budget(self):
+        class RateLimitError(Exception):
+            status_code = 429
+            body = {"code": "api_key_spend_limit_exceeded"}
+
+        calls = []
+
+        def request():
+            calls.append(1)
+            raise RateLimitError("request rejected")
+
+        with patch("clu.resilience.time.sleep"), self.assertRaises(RateLimitError):
+            call_with_retries(request, max_attempts=5)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(is_recoverable_error(RateLimitError()))
+
     def test_classifies_recoverable_and_fatal_api_errors(self):
         class BadRequestError(Exception):
             status_code = 400

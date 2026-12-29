@@ -44,6 +44,7 @@ _FATAL_MARKERS = (
     "model_not_found",
     "does not have access to model",
     "insufficient_quota",
+    "api_key_spend_limit_exceeded",
     "billing",
     "exceeded your current quota",
 )
@@ -104,6 +105,8 @@ _REPHRASE_MARKERS = (
 
 def is_transient_error(error: BaseException) -> bool:
     """Return True when the failure is worth retrying with backoff."""
+    if is_fatal_api_error(error):
+        return False
     name = type(error).__name__
     if name in TRANSIENT_EXCEPTION_NAMES:
         return True
