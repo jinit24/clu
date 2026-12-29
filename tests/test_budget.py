@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from clu.agents.base_agent import BaseAgent
 from clu.agents.budget import format_duration, parse_duration_seconds
@@ -36,6 +37,27 @@ class BudgetHelpersTest(unittest.TestCase):
 
 
 class SpendBudgetTest(unittest.TestCase):
+    def test_timed_run_warns_once_before_the_deadline(self):
+        clock = 0
+        observed = []
+        agent = BaseAgent(model=FakeModel(cost=0), tools=[], max_time_seconds=100)
+
+        def step():
+            observed.append([
+                message["content"] for message in agent.context.messages()
+                if "Time budget is nearly exhausted" in message["content"]
+            ])
+            nonlocal clock
+            clock = {0: 68, 68: 76, 76: 85, 85: 100}[clock]
+            return []
+
+        agent.step = step
+        with patch("clu.agents.base_agent.time.monotonic", side_effect=lambda: clock):
+            result = agent.run("Validate the changes")
+
+        self.assertEqual(result["content"], "TimeLimitExceeded")
+        self.assertEqual([len(messages) for messages in observed], [0, 0, 1, 1])
+
     def test_keeps_going_until_cost_budget_is_spent(self):
         model = FakeModel(cost=0.4)
         agent = BaseAgent(

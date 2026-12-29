@@ -151,6 +151,7 @@ class BaseAgent:
         self._progress_nudges = 0
         self._goal_fade_last_loop = 0
         self._begin_budget_clock()
+        time_warning_sent = False
         result: dict | list[dict] = {}
         try:
             self.add_to_context(
@@ -172,6 +173,8 @@ class BaseAgent:
                 if self.spend_budget and self.loop_count >= self._spend_budget_loop_ceiling():
                     result = {"role": "exit", "content": "MaxLoopCountExceeded", "result": result}
                     break
+                if not time_warning_sent:
+                    time_warning_sent = self._warn_if_time_is_short()
                 result = self.step()
                 budget_exit = self._budget_exit()
                 if budget_exit is not None:
@@ -613,6 +616,21 @@ class BaseAgent:
         if self._run_started_at is None:
             return 0.0
         return max(0.0, time.monotonic() - self._run_started_at)
+
+    def _warn_if_time_is_short(self) -> bool:
+        if self._run_deadline is None or self.max_time_seconds is None:
+            return False
+        remaining = self._run_deadline - time.monotonic()
+        if not 0 < remaining <= min(self.max_time_seconds / 4, 90):
+            return False
+        self.add_to_context({
+            "role": "system",
+            "content": (
+                f"Time budget is nearly exhausted ({max(1, round(remaining))} seconds left). "
+                "Prioritize checking the work already done and report any unresolved items."
+            ),
+        })
+        return True
 
     def _budget_remaining(self) -> bool:
         return self._budget_exit() is None
