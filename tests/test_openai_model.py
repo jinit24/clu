@@ -22,6 +22,25 @@ class FakeClient:
 
 
 class OpenAIModelTest(unittest.TestCase):
+    def test_astra_is_rejected_before_creating_a_client(self):
+        def unexpected_client(**kwargs):
+            self.fail("A blocked model must not create an API client")
+
+        for name in ("gpt-6.3-astra", "GPT-6-ASTRA-preview", "ft:gpt-6-astra:org:custom"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "Astra.*disabled"):
+                    OpenAIModel(model=name, api_key="test", openai_client_factory=unexpected_client)
+
+    def test_switching_models_cannot_select_astra(self):
+        client = FakeClient({"output_text": "ok"})
+        model = OpenAIModel(model="gpt-6.2-sol", client=client)
+
+        with self.assertRaisesRegex(ValueError, "Astra.*disabled"):
+            model.model = "gpt-6.3-astra"
+        model.call([{"role": "user", "content": "hi"}])
+
+        self.assertEqual([call["model"] for call in client.responses.calls], ["gpt-6.2-sol"])
+
     def test_gpt_6_luna_exposes_its_context_window(self):
         model = OpenAIModel(model="gpt-6-luna", client=FakeClient({}))
 

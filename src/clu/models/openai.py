@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 
@@ -62,6 +63,16 @@ class OpenAIModel:
             raise ValueError(f"{self.env_var} is required")
         if self.client is None:
             self.client = self._build_client(openai_client_factory)
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @model.setter
+    def model(self, name: str) -> None:
+        if re.search(r"(?<![a-z0-9])astra(?![a-z0-9])", name, re.IGNORECASE):
+            raise ValueError("Astra models are disabled in Clu.")
+        self._model = name
 
     def call(self, messages: list[dict], **kwargs) -> dict:
         on_tool_call = kwargs.pop("on_tool_call", None)
