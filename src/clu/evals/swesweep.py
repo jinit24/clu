@@ -135,26 +135,29 @@ def checkout_task_repo(
     return dest
 
 
-def collect_patch(repo_dir: str | Path) -> str:
-    """Match Harbor collect: stage all changes and diff against the baseline tag."""
+def collect_patch(repo_dir: str | Path, *, include_untracked: bool = True) -> str:
+    """Diff against the baseline tag, optionally limiting collection to indexed paths."""
     repo = Path(repo_dir)
-    staged = subprocess.run(
-        ["git", "add", "-A"],
-        cwd=repo,
-        text=True,
-        capture_output=True,
-    )
-    if staged.returncode != 0:
-        raise RuntimeError(staged.stderr.strip() or "git add failed")
-    # Agent review artifacts must not enter the Harbor patch.
-    subprocess.run(
-        ["git", "reset", "-q", "HEAD", "--", ".clu"],
-        cwd=repo,
-        text=True,
-        capture_output=True,
-    )
+    if include_untracked:
+        staged = subprocess.run(
+            ["git", "add", "-A"],
+            cwd=repo,
+            text=True,
+            capture_output=True,
+        )
+        if staged.returncode != 0:
+            raise RuntimeError(staged.stderr.strip() or "git add failed")
+        # Agent review artifacts must not enter the Harbor patch.
+        subprocess.run(
+            ["git", "reset", "-q", "HEAD", "--", ".clu"],
+            cwd=repo,
+            text=True,
+            capture_output=True,
+        )
+    diff_options = ["--cached"] if include_untracked else []
+    pathspec = [] if include_untracked else ["--", ".", ":(exclude,top).clu"]
     diff = subprocess.run(
-        ["git", "diff", "--cached", "--binary", "baseline"],
+        ["git", "diff", *diff_options, "--binary", "baseline", *pathspec],
         cwd=repo,
         text=True,
         capture_output=True,

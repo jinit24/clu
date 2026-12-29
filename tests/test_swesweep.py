@@ -1,5 +1,7 @@
+import subprocess
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from clu.evals import swesweep
 
@@ -33,6 +35,34 @@ class SweSweepAdapterTest(unittest.TestCase):
 
 
 class SweSweepUnitTest(unittest.TestCase):
+    def test_collect_tracked_patch_ignores_untracked_editor_files(self):
+        with TemporaryDirectory() as directory:
+            repo = Path(directory)
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", *args], cwd=repo, check=True, capture_output=True, text=True,
+                ).stdout
+
+            git("init")
+            source = repo / "module.py"
+            source.write_text("value = 0\n")
+            git("add", "module.py")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-m", "baseline")
+            git("tag", "baseline")
+            source.write_text("value = 1\n")
+            scratch = repo / "editor-tmp"
+            scratch.touch(mode=0)
+            try:
+                patch = swesweep.collect_patch(repo, include_untracked=False)
+            finally:
+                scratch.chmod(0o600)
+
+            self.assertIn("+value = 1", patch)
+            self.assertNotIn("editor-tmp", patch)
+            self.assertEqual(git("diff", "--cached"), "")
+
     def test_localized_instruction_requests_contract_evidence(self):
         text = swesweep.localize_instruction("Inspect the repository.", "/repo", Path("/tmp/repo"))
         self.assertIn("Investigation notes", text)
